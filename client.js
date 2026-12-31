@@ -620,8 +620,8 @@ window.__ModuleLoader__.load({
             if (kinds.length === 1) when.kind = kinds[0]
             else if (kinds.length > 1) when.kind = kinds
             if (rule.minPriority !== '' && rule.minPriority !== null && rule.minPriority !== undefined) when.minPriority = Number(rule.minPriority)
-            if (Object.keys(when).length === 0) throw new Error(`规则 ${index + 1} 至少要填写 kind 或 minPriority`)
-            if (when.minPriority !== undefined && !Number.isFinite(when.minPriority)) throw new Error(`规则 ${index + 1} 的 minPriority 必须是数字`)
+            if (Object.keys(when).length === 0) throw new Error(`规则 ${index + 1} 至少要填写 kind 或最低优先级`)
+            if (when.minPriority !== undefined && !Number.isFinite(when.minPriority)) throw new Error(`规则 ${index + 1} 的最低优先级必须是数字`)
             if (!rule.provider || !rule.model) throw new Error(`规则 ${index + 1} 请选择模型`)
             outRules.push({ when, provider: rule.provider, model: rule.model, ...(rule.reasoningEffort ? { reasoningEffort: rule.reasoningEffort.trim() } : {}) })
           }
@@ -670,7 +670,7 @@ window.__ModuleLoader__.load({
               ]),
               h('div', { key: 'fields', style: { display: 'grid', gridTemplateColumns: '1.1fr .65fr 1.25fr 1fr', gap: '6px', marginTop: '6px' } }, [
                 h('input', { key: 'kind', value: rule.kind, placeholder: 'kind（如 code，逗号分隔）', 'aria-label': `规则 ${index + 1} kind`, style: policyInputStyle, onChange: (event) => updateRule(index, { kind: event.target.value }) }),
-                h('input', { key: 'prio', type: 'number', value: rule.minPriority, placeholder: 'minPriority', 'aria-label': `规则 ${index + 1} minPriority`, style: policyInputStyle, onChange: (event) => updateRule(index, { minPriority: event.target.value }) }),
+                h('input', { key: 'prio', type: 'number', value: rule.minPriority, placeholder: '最低优先级（可选）', 'aria-label': `规则 ${index + 1} 最低优先级`, title: '任务 priority 大于或等于此值才命中；留空表示不限制优先级', style: policyInputStyle, onChange: (event) => updateRule(index, { minPriority: event.target.value }) }),
                 modelSelect(modelChoiceKey(rule.provider, rule.model), (event) => updateRule(index, parseModelChoice(event.target.value)), 'model'),
                 h('input', { key: 'effort', value: rule.reasoningEffort, placeholder: 'reasoning（可选）', 'aria-label': `规则 ${index + 1} reasoning effort`, style: policyInputStyle, onChange: (event) => updateRule(index, { reasoningEffort: event.target.value }) }),
               ]),
