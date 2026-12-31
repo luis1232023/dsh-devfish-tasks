@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "微信任务信箱",
-    "description": "把微信当作任务信箱：入站消息登记为任务，任务状态存本机 SQLite，完成或失败后经 IM 主动投递回推微信。"
+    "title": "DevFish 任务台",
+    "description": "任务信箱与执行控制台：独立会话并行执行，自动模型策略，审批/暂停/取消，Git worktree 与 token 统计。"
   },
   "task": {
     "create": "登记任务",

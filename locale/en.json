@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "WeChat task inbox",
-    "description": "Treats WeChat as a task inbox: inbound messages become tasks stored in local SQLite, and finished or failed tasks are pushed back through IM proactive delivery."
+    "title": "DevFish task desk",
+    "description": "Task inbox and execution control: parallel worker Sessions, automatic model policy, approvals, pause/cancel, Git worktrees, and token statistics."
   },
   "task": {
     "create": "Create task",

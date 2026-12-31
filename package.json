@@ -6,7 +6,7 @@
   "scripts": {
     "test": "node --test \"test/*.test.mjs\""
   },
-  "description": "把微信当成任务信箱：小问题当场答、每个大任务开一个独立会话并行执行、完成后回推微信。",
+  "description": "DevFish 任务台：任务信箱与执行控制台，独立会话并行执行，自动模型策略、审批、Git worktree 与 token 统计。",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
