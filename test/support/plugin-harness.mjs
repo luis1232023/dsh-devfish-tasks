@@ -50,7 +50,7 @@ export async function waitFor(check, { timeout = 2000, interval = 20 } = {}) {
  *   - h.sent 全程只到内存 stub，绝不会触碰真实 dshIm / 微信。
  */
 export function createPluginHarness(config = {}, options = {}) {
-  const { sendResult = (content, count) => ({ sent: true }), clock = null, keepDir = false, webServer = false, agents = null } = options
+  const { sendResult = (content, count) => ({ sent: true }), clock = null, keepDir = false, webServer = false, agents = null, sessionController = null } = options
 
   const dir = mkdtempSync(join(tmpdir(), 'dsh-devfish-tasks-test-'))
   const dbPath = join(dir, 'tasks.db')
@@ -140,10 +140,12 @@ export function createPluginHarness(config = {}, options = {}) {
       if (dependencies.includes('webServer') && !webServer) return
       if (dependencies.includes('schedule') && !effectiveConfig.schedule) return
       if (dependencies.includes('agents') && !agents) return
+      if (dependencies.includes('sessionController') && !sessionController) return
       const scope = makeScope({
         ...(effectiveConfig.schedule ? { schedule: effectiveConfig.schedule } : {}),
         ...(dependencies.includes('webServer') ? { webServer: webServerStub } : {}),
         ...(dependencies.includes('agents') && agents ? { agents } : {}),
+        ...(dependencies.includes('sessionController') && sessionController ? { sessionController } : {}),
       })
       return callback(scope)
     },

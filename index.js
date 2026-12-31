@@ -198,6 +198,16 @@ CREATE TABLE IF NOT EXISTS assistant_task_control (
   updated_at    TEXT    NOT NULL
 );
 
+-- 按插件配置 modelPolicy 在任务创建时自动选中的模型快照（之后改配置不影响已有任务）。
+CREATE TABLE IF NOT EXISTS assistant_task_models (
+  task_id           INTEGER PRIMARY KEY,
+  provider          TEXT    NOT NULL,
+  model             TEXT    NOT NULL,
+  reasoning_effort  TEXT,
+  source            TEXT    NOT NULL,
+  selected_at       TEXT    NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS assistant_runs (
   run_id        TEXT    PRIMARY KEY,
   task_id       INTEGER NOT NULL,
@@ -461,6 +471,44 @@ function idOf(raw) {
   return Number.isSafeInteger(id) && id > 0 ? id : null
 }
 
+function normalizeModelSelection(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
+  const model = typeof raw.model === 'string' ? raw.model.trim() : ''
+  if (!provider || !model) return null
+  const selection = { provider, model }
+  if (typeof raw.reasoningEffort === 'string' && raw.reasoningEffort.trim()) {
+    selection.reasoningEffort = raw.reasoningEffort.trim()
+  }
+  return selection
+}
+
+/** 按插件配置 modelPolicy.rules 顺序匹配任务 kind / priority；默认 null（继承 DSH 默认模型）。 */
+function resolveTaskModelSelection(policy, { kind = null, priority = 0 } = {}) {
+  if (!policy || typeof policy !== 'object') return null
+  const taskKind = typeof kind === 'string' ? kind.trim().toLowerCase() : ''
+  const taskPriority = Number.isFinite(Number(priority)) ? Number(priority) : 0
+  const rules = Array.isArray(policy.rules) ? policy.rules : []
+  for (let index = 0; index < rules.length; index += 1) {
+    const rule = rules[index]
+    if (!rule || typeof rule !== 'object') continue
+    const when = rule.when && typeof rule.when === 'object' ? rule.when : {}
+    const wantedKinds = typeof when.kind === 'string' ? [when.kind] : (Array.isArray(when.kind) ? when.kind : [])
+    if (wantedKinds.length > 0) {
+      const normalizedKinds = wantedKinds.filter((item) => typeof item === 'string').map((item) => item.trim().toLowerCase())
+      if (!taskKind || !normalizedKinds.includes(taskKind)) continue
+    }
+    if (when.minPriority !== undefined) {
+      const min = Number(when.minPriority)
+      if (!Number.isFinite(min) || taskPriority < min) continue
+    }
+    const selection = normalizeModelSelection(rule)
+    if (selection) return { ...selection, source: `rule:${index + 1}` }
+  }
+  const fallback = normalizeModelSelection(policy.default)
+  return fallback ? { ...fallback, source: 'default' } : null
+}
+
 function resolveDshHome() {
   return process.env.DSH_HOME || join(homedir(), '.dsh')
 }
@@ -486,6 +534,8 @@ export function apply(ctx, config = {}) {
   const dispatchCwd = typeof config.dispatchCwd === 'string' && config.dispatchCwd.trim()
     ? config.dispatchCwd.trim()
     : ''
+  // 任务级自动模型策略：只在 task_create 时按 kind / priority 选一次并快照；不提供手工选择。
+  const taskModelPolicy = config.modelPolicy && typeof config.modelPolicy === 'object' ? config.modelPolicy : null
   // S1 01.5：后台只查“未绑定会话”的活跃任务，列表请求不再逐条问调度。
   const dispatchLookupSeconds = Number.isFinite(config.dispatchLookupSeconds) && config.dispatchLookupSeconds >= 0.05
     ? config.dispatchLookupSeconds
@@ -764,6 +814,15 @@ export function apply(ctx, config = {}) {
     }, 'dsh-devfish-tasks: agents')
   })
 
+  // 自动模型策略需要先建空 worker Session、选模型，再把 prompt 投到这个 Session；避免改全局默认模型。
+  let sessionControllerApi = null
+  ctx.inject(['sessionController'], (scoped) => {
+    scoped.effect(() => {
+      sessionControllerApi = scoped.sessionController ?? null
+      return () => { sessionControllerApi = null }
+    }, 'dsh-devfish-tasks: session-controller')
+  })
+
   /**
    * 会话分类（S1 01.3）：与系统提示注入同一判定，只有 dsh-im 明确绑定的微信会话才
    * 算已分类主会话；未分类会话、Web/临时会话不采集个人偏好候选。
@@ -900,9 +959,41 @@ export function apply(ctx, config = {}) {
     }
     // 发出 create 之前先落“dispatching”；宿主在回执前退出会留下它，启动时只标记待核对、不自动重派。
     db.prepare("UPDATE tasks SET dispatch_state = 'dispatching' WHERE id = ? AND status = 'pending'").run(row.id)
+    let precreatedSessionId = null
     try {
-      const target = { kind: 'new' }
-      if (dispatchCwd || dispatchPreset) {
+      const modelRow = db.prepare('SELECT * FROM assistant_task_models WHERE task_id = ?').get(row.id) ?? null
+      if (modelRow) {
+        if (!sessionControllerApi || typeof sessionControllerApi.create !== 'function') {
+          throw new Error('model-policy-unavailable: sessionController.create 不可用')
+        }
+        const modelSelection = {
+          provider: modelRow.provider,
+          model: modelRow.model,
+          ...(modelRow.reasoning_effort ? { reasoningEffort: modelRow.reasoning_effort } : {}),
+        }
+        const llmApi = typeof ctx.get === 'function' ? ctx.get('llm') : null
+        if (llmApi && typeof llmApi.resolveCallConfig === 'function') await llmApi.resolveCallConfig(modelSelection)
+        const session = await sessionControllerApi.create({
+          ...(dispatchCwd ? { cwd: dispatchCwd } : {}),
+          ...(dispatchPreset ? { agentPreset: dispatchPreset } : {}),
+        })
+        precreatedSessionId = session?.sessionId ?? null
+        if (!precreatedSessionId) throw new Error('model-policy-unavailable: 没有创建 worker Session')
+        let modelAgent = agentsApi && typeof agentsApi.get === 'function' ? agentsApi.get(precreatedSessionId) : null
+        if (!modelAgent && typeof sessionControllerApi.resolveAgent === 'function') {
+          modelAgent = (await sessionControllerApi.resolveAgent(precreatedSessionId))?.agent ?? null
+        }
+        if (!modelAgent || typeof modelAgent.model?.select !== 'function') {
+          throw new Error('model-policy-unavailable: Agent model.select 不可用')
+        }
+        modelAgent.model.select(modelSelection)
+        db.prepare('UPDATE tasks SET worker_session_id = ?, updated_at = ? WHERE id = ?')
+          .run(precreatedSessionId, nowIso(), row.id)
+        recordEvent(row.id, row.status, 'model-auto-applied',
+          `自动模型已应用：${modelRow.provider}/${modelRow.model}（${modelRow.source}）`)
+      }
+      const target = precreatedSessionId ? { kind: 'session', sessionId: precreatedSessionId } : { kind: 'new' }
+      if (!precreatedSessionId && (dispatchCwd || dispatchPreset)) {
         target.create = {}
         if (dispatchCwd) target.create.cwd = dispatchCwd
         if (dispatchPreset) target.create.agentPreset = dispatchPreset
@@ -922,6 +1013,10 @@ export function apply(ctx, config = {}) {
       const reason = error?.code ?? error?.message ?? 'dispatch-failed'
       recordEvent(row.id, row.status, 'dispatch-failed', `派发失败：${reason}`)
       db.prepare("UPDATE tasks SET dispatch_state = 'failed' WHERE id = ?").run(row.id)
+      if (precreatedSessionId) {
+        db.prepare('UPDATE tasks SET worker_session_id = NULL WHERE id = ? AND worker_session_id = ?')
+          .run(row.id, precreatedSessionId)
+      }
       logger?.warn?.(`[dsh-devfish-tasks] 派发失败：${reason}`)
       return null
     }
@@ -2489,6 +2584,17 @@ function captureFeedbackCandidate(session, event) {
     )
     const id = Number(info.lastInsertRowid)
     recordEvent(id, null, status, parent === null ? '登记' : `追加到 ${codeOf(parent)}`)
+    const modelSelection = resolveTaskModelSelection(taskModelPolicy, { kind, priority })
+    if (modelSelection) {
+      db.prepare(
+        `INSERT INTO assistant_task_models (task_id, provider, model, reasoning_effort, source, selected_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(task_id) DO UPDATE SET provider = excluded.provider, model = excluded.model,
+           reasoning_effort = excluded.reasoning_effort, source = excluded.source, selected_at = excluded.selected_at`,
+      ).run(id, modelSelection.provider, modelSelection.model, modelSelection.reasoningEffort ?? null, modelSelection.source, nowIso())
+      recordEvent(id, null, 'model-auto-selected',
+        `自动模型：${modelSelection.provider}/${modelSelection.model}（${modelSelection.source}）`)
+    }
     const staged = stageAttachments(codeOf(id), attachments)
     if (staged.length > 0) {
       db.prepare('UPDATE tasks SET attachments_json = ?, updated_at = ? WHERE id = ?')
@@ -3992,6 +4098,7 @@ function captureFeedbackCandidate(session, event) {
           const approvalByTask = new Map()
           const pendingInputByTask = new Map()
           const finalEventByTask = new Map()
+          const modelByTask = new Map()
           if (taskIdsForStats.length > 0) {
             const statPlaceholders = taskIdsForStats.map(() => '?').join(',')
             for (const usage of db.prepare(
@@ -4014,6 +4121,9 @@ function captureFeedbackCandidate(session, event) {
                 WHERE id IN (SELECT MAX(id) FROM task_events WHERE task_id IN (${statPlaceholders})
                   AND to_status IN ('done', 'failed', 'cancelled') GROUP BY task_id)`,
             ).all(...taskIdsForStats)) finalEventByTask.set(event.task_id, event)
+            for (const model of db.prepare(
+              `SELECT * FROM assistant_task_models WHERE task_id IN (${statPlaceholders})`,
+            ).all(...taskIdsForStats)) modelByTask.set(model.task_id, model)
           }
           const counts = Object.fromEntries(
             ['proposed', 'pending', 'running', 'done', 'failed', 'cancelled'].map((key) => [
@@ -4037,6 +4147,7 @@ function captureFeedbackCandidate(session, event) {
               const completedAt = finalEvent && finalEvent.to_status === row.status
                 && ['done', 'failed', 'cancelled'].includes(row.status) ? finalEvent.at : null
               const durationMs = completedAt ? Math.max(0, Date.parse(completedAt) - Date.parse(row.created_at)) : null
+              const modelRow = modelByTask.get(row.id) ?? null
               return {
                 id: codeOf(row.id),
                 title: row.title,
@@ -4063,6 +4174,10 @@ function captureFeedbackCandidate(session, event) {
                 pendingApprovalCode: approvalByTask.get(row.id) ?? null,
                 pendingInputCount: pendingInputByTask.get(row.id) ?? 0,
                 usage, completedAt, durationMs,
+                model: modelRow ? {
+                  provider: modelRow.provider, model: modelRow.model,
+                  reasoningEffort: modelRow.reasoning_effort ?? null, source: modelRow.source,
+                } : null,
               }
             }),
             counts,

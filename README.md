@@ -199,6 +199,7 @@ T-0007 已在进行中（同一任务），未重复创建。
 | `dispatchCwd` | — | 工人会话工作目录 |
 | `dispatchPreset` | standard | 工人会话 preset |
 | `dispatchDelaySeconds` | 2 | 派发延迟（最小 1） |
+| `modelPolicy` | null | 自动模型规则：`{ rules: [{ when: { kind, minPriority }, provider, model, reasoningEffort? }], default: { provider, model, reasoningEffort? } \| null }`；task_create 时匹配第一条并快照，无手工选模型项 |
 | `dispatchLookupSeconds` | 30 | 后台补查“未绑定会话”的活跃任务的间隔（秒，最小 0.05；只查未见 session 的活跃项） |
 | `dispatchLookupLimit` | 5 | 每轮后台补查最多几条未绑定任务 |
 | `worktreesRoot` | `<dshHome>/worktrees/dsh-devfish-tasks` | 每个 Run 的独立 worktree 根目录；仓库由 `task_create({repoPath?})` 目录在运行时识别，不需要在插件配置里注册 |
@@ -244,6 +245,32 @@ S0 基线（0.16.0）起，bundle 的 `cordis.patch.yml` 只保留安全缺省�
 `cordis.patch.yml`，用同 `id: dsh-devfish-tasks` 覆盖。Loader 的 `config` 是整份替换不是深合并，
 覆盖时要把该行需要的字段写全。只读健康投影：`node scripts/s0-health.mjs`；基线见
 `docs/S0-BASELINE.md`，契约清单见 `docs/S0-CONTRACT.md`。
+
+### 自动模型策略 `modelPolicy`
+
+```yaml
+modelPolicy:
+  rules:
+    - when: { kind: code }
+      provider: <provider>
+      model: <model>
+      reasoningEffort: high          # 可选
+    - when: { kind: [research, writing] }
+      provider: <provider>
+      model: <model>
+    - when: { minPriority: 8 }
+      provider: <provider>
+      model: <model>
+  default:                           # 可选；null 或省略 = 继承 DSH 默认模型
+    provider: <provider>
+    model: <model>
+```
+
+- 只在 `task_create` 时按 `kind`（字符串或数组）/ `minPriority` 匹配第一条规则并写入任务快照；**没有手工选模型的界面或任务参数**。
+- 任务已有快照后修改配置不会改已建任务；重试仍是该任务原模型。
+- 选中模型后派发改为：`sessionController.create` 建 worker Session → `agent.model.select` 只改该 Session 的模型 → `schedule.create(target:{kind:'session'})` 投 prompt。
+- 没有匹配规则且 `default` 为空 → 走旧 `target=new`、继承 DSH 当前默认模型。
+- 配置了规则但当前 DSH 没有 `sessionController` 服务、模型不可用或 Agent 无法选模型时，派发失败并记录 `dispatch-failed`，不会悄悄用默认模型冒充。
 
 ## 接口（本机回环、无鉴权）
 

@@ -15,6 +15,9 @@
         dispatch: false
         dispatchPreset: standard
         dispatchDelaySeconds: 2
+        # 自动模型策略：null = 继承 DSH 默认模型；rules 按 kind / minPriority 在 task_create 时匹配一次
+        # 例：{ rules: [{ when: { kind: code }, provider: '<provider>', model: '<model>' }], default: null }
+        modelPolicy: null
         # 是否把 /task 分流规则注入系统提示（仅微信通道绑定会话生效）
         routingPrompt: true
         # 默认不自动拟建：普通问题直接答，明确执行需求直接建任务。

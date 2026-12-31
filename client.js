@@ -468,6 +468,11 @@ window.__ModuleLoader__.load({
             h('span', { key: 'k8', style: s.k }, '通知'),
             h('span', { key: 'v8', style: s.v }, deliveryLabel ?? '—'),
 
+            task.model ? h('span', { key: 'km', style: s.k }, '模型') : null,
+            task.model ? h('span', { key: 'vm', style: s.v },
+              `${task.model.provider}/${task.model.model}${task.model.reasoningEffort ? ` · ${task.model.reasoningEffort}` : ''}`
+              + `（${task.model.source === 'default' ? '配置兜底' : task.model.source.replace('rule:', '规则 ')} 自动）`) : null,
+
             task.completedAt ? h('span', { key: 'k9', style: s.k }, '完成') : null,
             task.completedAt ? h('span', { key: 'v9', style: s.v }, timeOf(task.completedAt)) : null,
 
