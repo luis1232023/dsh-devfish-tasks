@@ -645,45 +645,84 @@ window.__ModuleLoader__.load({
       }
 
       const topButton = { ...s.btn, padding: '4px 9px', fontSize: '12px' }
+      const fieldHelpStyle = { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary, #81858c)', lineHeight: 1.4 }
+      const field = (label, control, help) => h('div', { key: label, style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 } }, [
+        h('div', { style: { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-secondary, #5c6576)' } }, label),
+        control,
+        help ? h('div', { style: fieldHelpStyle }, help) : null,
+      ])
+      const defaultLabel = dshDefault
+        ? `${dshDefault.provider} / ${dshDefault.model}${dshDefault.reasoningEffort ? ` · ${dshDefault.reasoningEffort}` : ''}`
+        : 'DSH 当前默认模型'
       return h('div', { style: s.page }, [
         h('div', { key: 'head', style: s.head }, [
           h('div', { key: 'row', style: { ...s.headRow, alignItems: 'center' } }, [
             h('button', { key: 'back', type: 'button', style: s.back, onClick: onBack }, '← 返回任务台'),
-            h('button', { key: 'clear', type: 'button', style: topButton, disabled: saving, onClick: clearPolicy }, '清空策略'),
+            h('span', { key: 'spacer', style: s.spacer }),
+            h('button', { key: 'clear', type: 'button', style: topButton, disabled: saving, onClick: clearPolicy }, '清空全部规则'),
           ]),
-          h('h2', { key: 'title', style: s.title }, '自动模型策略'),
-          h('div', { key: 'hint', style: s.hint }, '默认使用 DSH 默认模型。只有 task_create 命中规则时才自动选模型并固定到任务；任务分类不清楚或没有规则命中时，继续使用 DSH 默认模型。不提供任务级手工选择。'),
+          h('h2', { key: 'title', style: s.title }, '模型策略'),
+          h('div', { key: 'hint', style: s.hint }, '默认用 DSH 的默认模型；只有任务命中下面某条规则时，才自动换用这条规则选择的模型。'),
         ]),
         notice ? h('div', { key: 'notice', style: s.notice }, notice) : null,
         error ? h('div', { key: 'error', style: s.notice }, `保存失败：${error}`) : null,
         loading
           ? h('div', { key: 'loading', style: s.empty }, '读取模型配置中…')
           : h('div', { key: 'body', style: s.body }, [
-            h('div', { key: 'rules-head', style: { ...s.sectionLabel, paddingTop: '14px' } }, `规则（按顺序匹配第一条）${rules.length ? ` · ${rules.length} 条` : ''}`),
-            rules.length === 0 ? h('div', { key: 'no-rules', style: s.hint }, '还没有规则；新任务全部使用 DSH 默认模型。') : null,
-            ...rules.map((rule, index) => h('div', {
-              key: `rule-${index}`, style: { border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '10px', padding: '10px', marginBottom: '8px' },
+            h('div', {
+              key: 'default-card',
+              style: { border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '10px', padding: '12px', marginTop: '14px', background: 'var(--dsw-alias-bg-layer-2, transparent)' },
             }, [
-              h('div', { key: 'n', style: { ...s.sectionLabel, display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, [
-                h('span', { key: 'label' }, `规则 ${index + 1}`),
-                h('button', { key: 'del', type: 'button', style: s.btn, onClick: () => removeRule(index) }, '删除'),
+              h('div', { key: 'l', style: { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-secondary, #5c6576)' } }, '当前 DSH 默认模型'),
+              h('div', { key: 'v', style: { marginTop: '4px', fontWeight: 600, overflowWrap: 'anywhere' } }, defaultLabel),
+              h('div', { key: 'h', style: { ...fieldHelpStyle, marginTop: '4px' } }, '没有规则、规则没命中，或任务分类不清楚时，都用这个模型。要修改默认模型请到 DSH 设置。'),
+            ]),
+            h('div', { key: 'rules-head', style: { ...s.sectionLabel, paddingTop: '18px' } }, '自动切换规则'),
+            h('div', { key: 'rules-desc', style: { ...fieldHelpStyle, marginBottom: '8px' } }, '规则从上到下匹配，命中第一条后停止。可以只按任务分类，也可以再加最低优先级。'),
+            rules.length === 0 ? h('div', {
+              key: 'no-rules',
+              style: { border: '1px dashed var(--dsw-alias-border-l2, rgba(0,0,0,.18))', borderRadius: '10px', padding: '18px', textAlign: 'center', marginBottom: '10px', color: 'var(--dsw-alias-label-secondary, #5c6576)' },
+            }, [
+              h('div', { key: 'a', style: { fontWeight: 600 } }, '还没有自动规则'),
+              h('div', { key: 'b', style: fieldHelpStyle }, '新任务现在都会使用上面的 DSH 默认模型。'),
+            ]) : null,
+            ...rules.map((rule, index) => h('div', {
+              key: `rule-${index}`, style: { border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '10px', padding: '12px', marginBottom: '10px' },
+            }, [
+              h('div', { key: 'n', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' } }, [
+                h('span', { key: 'label', style: { fontWeight: 600 } }, `规则 ${index + 1}`),
+                h('button', { key: 'del', type: 'button', style: { ...s.btn, padding: '3px 8px', fontSize: '12px' }, onClick: () => removeRule(index) }, '删除这条规则'),
               ]),
-              h('div', { key: 'fields', style: { display: 'grid', gridTemplateColumns: '1.1fr .65fr 1.25fr 1fr', gap: '6px', marginTop: '6px' } }, [
-                h('input', { key: 'kind', value: rule.kind, placeholder: 'kind（如 code，逗号分隔）', 'aria-label': `规则 ${index + 1} kind`, style: policyInputStyle, onChange: (event) => updateRule(index, { kind: event.target.value }) }),
-                h('input', { key: 'prio', type: 'number', value: rule.minPriority, placeholder: '最低优先级（可选）', 'aria-label': `规则 ${index + 1} 最低优先级`, title: '任务 priority 大于或等于此值才命中；留空表示不限制优先级', style: policyInputStyle, onChange: (event) => updateRule(index, { minPriority: event.target.value }) }),
-                modelSelect(modelChoiceKey(rule.provider, rule.model), (event) => updateRule(index, parseModelChoice(event.target.value)), 'model'),
-                h('input', { key: 'effort', value: rule.reasoningEffort, placeholder: 'reasoning（可选）', 'aria-label': `规则 ${index + 1} reasoning effort`, style: policyInputStyle, onChange: (event) => updateRule(index, { reasoningEffort: event.target.value }) }),
+              h('div', { key: 'fields', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' } }, [
+                field('任务分类（kind）', h('input', {
+                  value: rule.kind, placeholder: '例如 code, research', list: 'devfish-task-kinds',
+                  'aria-label': `规则 ${index + 1} 任务分类`, style: policyInputStyle,
+                  onChange: (event) => updateRule(index, { kind: event.target.value }),
+                }), '可留空；多个分类用英文逗号分隔'),
+                field('最低优先级（可选）', h('input', {
+                  type: 'number', value: rule.minPriority, placeholder: '例如 8；留空不限',
+                  'aria-label': `规则 ${index + 1} 最低优先级`, style: policyInputStyle,
+                  onChange: (event) => updateRule(index, { minPriority: event.target.value }),
+                }), '只匹配 priority ≥ 这个值的任务；留空表示不限优先级'),
+                field('命中后使用的模型', modelSelect(
+                  modelChoiceKey(rule.provider, rule.model),
+                  (event) => updateRule(index, parseModelChoice(event.target.value)), 'model',
+                ), '下拉选项来自 DSH 已配置的模型'),
+                field('思考强度（可选）', h('input', {
+                  value: rule.reasoningEffort, placeholder: '例如 high；留空用模型默认',
+                  'aria-label': `规则 ${index + 1} 思考强度`, style: policyInputStyle,
+                  onChange: (event) => updateRule(index, { reasoningEffort: event.target.value }),
+                }), '填写 DSH 支持的 reasoning effort 值'),
               ]),
             ])),
-            h('button', { key: 'add', type: 'button', style: { ...s.btn, width: '100%', marginBottom: '16px' }, onClick: addRule }, '＋ 添加规则'),
-            h('div', { key: 'dshDefault', style: { ...s.hint, marginBottom: '12px' } }, dshDefault
-              ? `未命中规则或分类不清楚时 → 使用 DSH 默认模型：${dshDefault.provider} / ${dshDefault.model}${dshDefault.reasoningEffort ? ` · ${dshDefault.reasoningEffort}` : ''}`
-              : '未命中规则或分类不清楚时 → 使用 DSH 当前默认模型。'),
+            h('button', { key: 'add', type: 'button', style: { ...s.btn, width: '100%', marginBottom: '12px' }, onClick: addRule }, '＋ 添加自动规则'),
             h('div', { key: 'actions', style: { ...s.actions, paddingLeft: 0, paddingRight: 0 } }, [
               h('button', { key: 'save', type: 'button', style: { ...s.btn, ...s.btnPrimary, ...(saving ? s.btnDisabled : null) }, disabled: saving, onClick: () => { void savePolicy() } }, saving ? '保存中…' : '保存策略'),
-              h('button', { key: 'reload', type: 'button', style: s.btn, onClick: () => void loadPolicy() }, '重新读取'),
+              h('button', { key: 'reload', type: 'button', style: s.btn, onClick: () => void loadPolicy() }, '放弃修改，重新读取'),
             ]),
-            models.length === 0 ? h('div', { key: 'no-models', style: s.hint }, '没有读到 DSH 的模型目录；请确认 DSH 已配置模型 provider。也可以去 DSH 设置里配置后再打开此页。') : null,
+            models.length === 0 ? h('div', { key: 'no-models', style: s.hint }, '没读到 DSH 的模型列表。请确认 DSH 已配置模型提供商（provider），然后再打开这个页面。') : null,
+            h('datalist', { key: 'kind-options', id: 'devfish-task-kinds' }, ['code', 'test', 'research', 'writing', 'ops', 'general']
+              .map((kind) => h('option', { key: kind, value: kind }))),
           ]),
       ])
     }
