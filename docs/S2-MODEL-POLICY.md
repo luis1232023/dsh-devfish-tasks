@@ -7,8 +7,8 @@
 - DevFish 任务台列表顶部 → **「模型策略」**按钮 → 打开自动模型策略配置页。
 - 配置页读取 DSH 已配置的模型（`llm.listProviders()` + `llm.listModels(provider)`）并在下拉框中按 `provider / model` 展示。
 - 每条规则可配置：
-  - `kind`（支持逗号分隔多个，如 `code, research`）
-  - `minPriority`（可选）
+  - `kind` 中文多选标签：写代码 / 测试 / 调研 / 写作 / 运维 / 通用（对应 code / test / research / writing / ops / general）；也可保留自定义值
+  - 最低优先级中文下拉：不限 / 普通（0 及以上）/ 较高（5 及以上）/ 高（8 及以上）/ 最高（10 及以上）；旧的自定义数字也保留显示
   - 模型下拉（来自 DSH 模型目录；当前配置但不在目录中的旧模型也会显示）
   - `reasoning`（可选，自由填写 effort id）
 - 没有“默认模型”控件：界面只显示当前 DSH 默认模型（`agentDefaultModel.currentSelection()`）作为提示。

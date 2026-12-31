@@ -539,6 +539,18 @@ window.__ModuleLoader__.load({
       borderRadius: '7px', fontSize: '12px', background: 'var(--dsw-alias-bg-layer-2, transparent)',
       color: 'var(--dsw-alias-label-primary, inherit)', boxSizing: 'border-box', minWidth: 0, width: '100%',
     }
+    const TASK_KIND_OPTIONS = [
+      { value: 'code', label: '写代码' }, { value: 'test', label: '测试' },
+      { value: 'research', label: '调研' }, { value: 'writing', label: '写作' },
+      { value: 'ops', label: '运维' }, { value: 'general', label: '通用' },
+    ]
+    const PRIORITY_LEVEL_OPTIONS = [
+      { value: '', label: '不限' },
+      { value: '0', label: '普通（0 及以上）' },
+      { value: '5', label: '较高（5 及以上）' },
+      { value: '8', label: '高（8 及以上）' },
+      { value: '10', label: '最高（10 及以上）' },
+    ]
 
     function modelChoiceKey(provider, model) { return `${provider || ''}|${model || ''}` }
     function parseModelChoice(value) {
@@ -644,6 +656,42 @@ window.__ModuleLoader__.load({
         setNotice('已清空编辑内容；点击「保存策略」才会生效。')
       }
 
+      const kindValuesOf = (rule) => Array.from(new Set(String(rule.kind || '').split(',')
+        .map((item) => item.trim().toLowerCase()).filter(Boolean)))
+      const toggleKind = (index, value) => setRules((prev) => prev.map((rule, i) => {
+        if (i !== index) return rule
+        const set = new Set(kindValuesOf(rule))
+        if (set.has(value)) set.delete(value)
+        else set.add(value)
+        return { ...rule, kind: [...set].join(', ') }
+      }))
+      const kindPicker = (index, rule) => {
+        const selected = kindValuesOf(rule)
+        const extras = selected.filter((value) => !TASK_KIND_OPTIONS.some((option) => option.value === value))
+        const options = [...TASK_KIND_OPTIONS, ...extras.map((value) => ({ value, label: `自定义：${value}` }))]
+        return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, options.map((option) => {
+          const checked = selected.includes(option.value)
+          return h('label', {
+            key: option.value, title: `kind: ${option.value}`,
+            style: {
+              display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer',
+              border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '999px',
+              padding: '3px 8px', fontSize: '12px',
+              background: checked ? 'var(--dsw-alias-state-business-bg, #edf2ff)' : 'transparent',
+              color: checked ? 'var(--dsw-alias-state-business-primary, #3568e8)' : 'inherit',
+            },
+          }, [
+            h('input', { key: 'cb', type: 'checkbox', checked, onChange: () => toggleKind(index, option.value), style: { margin: 0 } }),
+            h('span', { key: 'label' }, option.label),
+          ])
+        }))
+      }
+      const priorityOptionsFor = (value) => {
+        const text = value === null || value === undefined ? '' : String(value)
+        if (PRIORITY_LEVEL_OPTIONS.some((option) => option.value === text)) return PRIORITY_LEVEL_OPTIONS
+        return [...PRIORITY_LEVEL_OPTIONS, { value: text, label: `自定义（${text}）` }]
+      }
+
       const topButton = { ...s.btn, padding: '4px 9px', fontSize: '12px' }
       const fieldHelpStyle = { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary, #81858c)', lineHeight: 1.4 }
       const field = (label, control, help) => h('div', { key: label, style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 } }, [
@@ -694,16 +742,12 @@ window.__ModuleLoader__.load({
                 h('button', { key: 'del', type: 'button', style: { ...s.btn, padding: '3px 8px', fontSize: '12px' }, onClick: () => removeRule(index) }, '删除这条规则'),
               ]),
               h('div', { key: 'fields', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' } }, [
-                field('任务分类（kind）', h('input', {
-                  value: rule.kind, placeholder: '例如 code, research', list: 'devfish-task-kinds',
-                  'aria-label': `规则 ${index + 1} 任务分类`, style: policyInputStyle,
-                  onChange: (event) => updateRule(index, { kind: event.target.value }),
-                }), '可留空；多个分类用英文逗号分隔'),
-                field('最低优先级（可选）', h('input', {
-                  type: 'number', value: rule.minPriority, placeholder: '例如 8；留空不限',
-                  'aria-label': `规则 ${index + 1} 最低优先级`, style: policyInputStyle,
+                field('任务分类（可多选）', kindPicker(index, rule), '不选表示不限分类；可同时勾选多个中文分类（对应 code / test / research 等）。'),
+                field('最低优先级（可选）', h('select', {
+                  value: String(rule.minPriority ?? ''), 'aria-label': `规则 ${index + 1} 最低优先级`, style: policyInputStyle,
                   onChange: (event) => updateRule(index, { minPriority: event.target.value }),
-                }), '只匹配 priority ≥ 这个值的任务；留空表示不限优先级'),
+                }, priorityOptionsFor(rule.minPriority).map((option) => h('option', { key: option.value, value: option.value }, option.label))),
+                '只匹配优先级不低于该级别的任务；选「不限」表示所有级别都匹配。'),
                 field('命中后使用的模型', modelSelect(
                   modelChoiceKey(rule.provider, rule.model),
                   (event) => updateRule(index, parseModelChoice(event.target.value)), 'model',
