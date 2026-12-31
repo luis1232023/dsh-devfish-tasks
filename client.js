@@ -534,6 +534,160 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    const policyInputStyle = {
+      padding: '6px 8px', border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))',
+      borderRadius: '7px', fontSize: '12px', background: 'var(--dsw-alias-bg-layer-2, transparent)',
+      color: 'var(--dsw-alias-label-primary, inherit)', boxSizing: 'border-box', minWidth: 0, width: '100%',
+    }
+
+    function modelChoiceKey(provider, model) { return `${provider || ''}|${model || ''}` }
+    function parseModelChoice(value) {
+      const at = String(value).indexOf('|')
+      if (at < 0) return { provider: '', model: '' }
+      return { provider: String(value).slice(0, at), model: String(value).slice(at + 1) }
+    }
+
+    function ModelPolicyPanel({ onBack }) {
+      const [loading, setLoading] = React.useState(true)
+      const [saving, setSaving] = React.useState(false)
+      const [error, setError] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      const [models, setModels] = React.useState([])
+      const [dshDefault, setDshDefault] = React.useState(null)
+      const [rules, setRules] = React.useState([])
+
+      const loadPolicy = React.useCallback(async () => {
+        setError(null)
+        try {
+          const response = await fetch('/api/wechat-tasks/model-policy', { cache: 'no-store' })
+          const data = await response.json()
+          if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
+          setModels(Array.isArray(data.models) ? data.models : [])
+          setDshDefault(data.dshDefault ?? null)
+          const policy = data.policy || {}
+          setRules((policy.rules || []).map((rule) => ({
+            kind: Array.isArray(rule.when?.kind) ? rule.when.kind.join(', ') : (rule.when?.kind ?? ''),
+            minPriority: rule.when?.minPriority ?? '',
+            provider: rule.provider ?? '', model: rule.model ?? '', reasoningEffort: rule.reasoningEffort ?? '',
+          })))
+          setLoading(false)
+        } catch (e) {
+          setError(String((e && e.message) || e))
+          setLoading(false)
+        }
+      }, [])
+
+      React.useEffect(() => { void loadPolicy() }, [loadPolicy])
+
+      const modelOptions = React.useMemo(() => {
+        const seen = new Set()
+        const list = []
+        for (const entry of models) {
+          const provider = entry.provider || '', model = entry.id || ''
+          if (!provider || !model) continue
+          const key = modelChoiceKey(provider, model)
+          if (seen.has(key)) continue
+          seen.add(key)
+          const name = entry.name && entry.name !== model ? `${entry.name} (${model})` : model
+          list.push(h('option', { key, value: key }, `${entry.providerName || provider} / ${name}`))
+        }
+        const extras = rules.map((r) => ({ provider: r.provider, model: r.model }))
+        for (const extra of extras) {
+          const key = modelChoiceKey(extra.provider, extra.model)
+          if (!extra.provider || !extra.model || seen.has(key)) continue
+          seen.add(key)
+          list.push(h('option', { key, value: key }, `${extra.provider} / ${extra.model}（当前配置）`))
+        }
+        return list
+      }, [models, rules])
+
+      const modelSelect = (value, onChange, key) => h('select', {
+        key, value, style: policyInputStyle, 'aria-label': '选择 DSH 已配置的模型', onChange,
+      }, [h('option', { key: '__empty', value: '' }, '请选择 DSH 已配置的模型'), ...modelOptions])
+
+      const updateRule = (index, patch) => setRules((prev) => prev.map((rule, i) => i === index ? { ...rule, ...patch } : rule))
+      const addRule = () => setRules((prev) => [...prev, { kind: '', minPriority: '', provider: '', model: '', reasoningEffort: '' }])
+      const removeRule = (index) => setRules((prev) => prev.filter((_, i) => i !== index))
+
+      const savePolicy = async () => {
+        setError(null); setNotice(null); setSaving(true)
+        try {
+          const outRules = []
+          for (let index = 0; index < rules.length; index += 1) {
+            const rule = rules[index]
+            const kinds = String(rule.kind || '').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)
+            const when = {}
+            if (kinds.length === 1) when.kind = kinds[0]
+            else if (kinds.length > 1) when.kind = kinds
+            if (rule.minPriority !== '' && rule.minPriority !== null && rule.minPriority !== undefined) when.minPriority = Number(rule.minPriority)
+            if (Object.keys(when).length === 0) throw new Error(`规则 ${index + 1} 至少要填写 kind 或 minPriority`)
+            if (when.minPriority !== undefined && !Number.isFinite(when.minPriority)) throw new Error(`规则 ${index + 1} 的 minPriority 必须是数字`)
+            if (!rule.provider || !rule.model) throw new Error(`规则 ${index + 1} 请选择模型`)
+            outRules.push({ when, provider: rule.provider, model: rule.model, ...(rule.reasoningEffort ? { reasoningEffort: rule.reasoningEffort.trim() } : {}) })
+          }
+          const modelPolicy = outRules.length ? { rules: outRules } : null
+          const response = await fetch('/api/wechat-tasks/model-policy', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ modelPolicy }),
+          })
+          const data = await response.json().catch(() => ({}))
+          if (!response.ok || data.ok !== true) throw new Error(data.error || `HTTP ${response.status}`)
+          setNotice('已保存。配置重载后新任务按新策略选择模型；已有任务保持不变。')
+        } catch (e) {
+          setError(String((e && e.message) || e))
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      const clearPolicy = () => {
+        setRules([])
+        setNotice('已清空编辑内容；点击「保存策略」才会生效。')
+      }
+
+      const topButton = { ...s.btn, padding: '4px 9px', fontSize: '12px' }
+      return h('div', { style: s.page }, [
+        h('div', { key: 'head', style: s.head }, [
+          h('div', { key: 'row', style: { ...s.headRow, alignItems: 'center' } }, [
+            h('button', { key: 'back', type: 'button', style: s.back, onClick: onBack }, '← 返回任务台'),
+            h('button', { key: 'clear', type: 'button', style: topButton, disabled: saving, onClick: clearPolicy }, '清空策略'),
+          ]),
+          h('h2', { key: 'title', style: s.title }, '自动模型策略'),
+          h('div', { key: 'hint', style: s.hint }, '默认使用 DSH 默认模型。只有 task_create 命中规则时才自动选模型并固定到任务；任务分类不清楚或没有规则命中时，继续使用 DSH 默认模型。不提供任务级手工选择。'),
+        ]),
+        notice ? h('div', { key: 'notice', style: s.notice }, notice) : null,
+        error ? h('div', { key: 'error', style: s.notice }, `保存失败：${error}`) : null,
+        loading
+          ? h('div', { key: 'loading', style: s.empty }, '读取模型配置中…')
+          : h('div', { key: 'body', style: s.body }, [
+            h('div', { key: 'rules-head', style: { ...s.sectionLabel, paddingTop: '14px' } }, `规则（按顺序匹配第一条）${rules.length ? ` · ${rules.length} 条` : ''}`),
+            rules.length === 0 ? h('div', { key: 'no-rules', style: s.hint }, '还没有规则；新任务全部使用 DSH 默认模型。') : null,
+            ...rules.map((rule, index) => h('div', {
+              key: `rule-${index}`, style: { border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '10px', padding: '10px', marginBottom: '8px' },
+            }, [
+              h('div', { key: 'n', style: { ...s.sectionLabel, display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, [
+                h('span', { key: 'label' }, `规则 ${index + 1}`),
+                h('button', { key: 'del', type: 'button', style: s.btn, onClick: () => removeRule(index) }, '删除'),
+              ]),
+              h('div', { key: 'fields', style: { display: 'grid', gridTemplateColumns: '1.1fr .65fr 1.25fr 1fr', gap: '6px', marginTop: '6px' } }, [
+                h('input', { key: 'kind', value: rule.kind, placeholder: 'kind（如 code，逗号分隔）', 'aria-label': `规则 ${index + 1} kind`, style: policyInputStyle, onChange: (event) => updateRule(index, { kind: event.target.value }) }),
+                h('input', { key: 'prio', type: 'number', value: rule.minPriority, placeholder: 'minPriority', 'aria-label': `规则 ${index + 1} minPriority`, style: policyInputStyle, onChange: (event) => updateRule(index, { minPriority: event.target.value }) }),
+                modelSelect(modelChoiceKey(rule.provider, rule.model), (event) => updateRule(index, parseModelChoice(event.target.value)), 'model'),
+                h('input', { key: 'effort', value: rule.reasoningEffort, placeholder: 'reasoning（可选）', 'aria-label': `规则 ${index + 1} reasoning effort`, style: policyInputStyle, onChange: (event) => updateRule(index, { reasoningEffort: event.target.value }) }),
+              ]),
+            ])),
+            h('button', { key: 'add', type: 'button', style: { ...s.btn, width: '100%', marginBottom: '16px' }, onClick: addRule }, '＋ 添加规则'),
+            h('div', { key: 'dshDefault', style: { ...s.hint, marginBottom: '12px' } }, dshDefault
+              ? `未命中规则或分类不清楚时 → 使用 DSH 默认模型：${dshDefault.provider} / ${dshDefault.model}${dshDefault.reasoningEffort ? ` · ${dshDefault.reasoningEffort}` : ''}`
+              : '未命中规则或分类不清楚时 → 使用 DSH 当前默认模型。'),
+            h('div', { key: 'actions', style: { ...s.actions, paddingLeft: 0, paddingRight: 0 } }, [
+              h('button', { key: 'save', type: 'button', style: { ...s.btn, ...s.btnPrimary, ...(saving ? s.btnDisabled : null) }, disabled: saving, onClick: () => { void savePolicy() } }, saving ? '保存中…' : '保存策略'),
+              h('button', { key: 'reload', type: 'button', style: s.btn, onClick: () => void loadPolicy() }, '重新读取'),
+            ]),
+            models.length === 0 ? h('div', { key: 'no-models', style: s.hint }, '没有读到 DSH 的模型目录；请确认 DSH 已配置模型 provider。也可以去 DSH 设置里配置后再打开此页。') : null,
+          ]),
+      ])
+    }
+
     function TasksPanel({ openSession }) {
       const { tasks, counts, error, loading, refresh } = useTasks()
       const action = useAction(refresh)
@@ -541,8 +695,13 @@ window.__ModuleLoader__.load({
       const [selectedId, setSelectedId] = React.useState(null)
       const [query, setQuery] = React.useState('')
       const [showAllDone, setShowAllDone] = React.useState(false)
+      const [showModelPolicy, setShowModelPolicy] = React.useState(false)
 
       const selected = selectedId ? tasks.find((t) => t.id === selectedId) ?? null : null
+
+      if (showModelPolicy) {
+        return h(ModelPolicyPanel, { key: 'model-policy', onBack: () => setShowModelPolicy(false) })
+      }
 
       if (selected) {
         return h('div', { style: s.page }, [
@@ -581,6 +740,11 @@ window.__ModuleLoader__.load({
         h('div', { key: 'head', style: s.head }, [
           h('div', { key: 'row', style: s.headRow }, [
             h('h2', { key: 'title', style: s.title }, 'DevFish 任务台'),
+            h('button', {
+              key: 'model-policy', type: 'button',
+              style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },
+              onClick: () => setShowModelPolicy(true),
+            }, '模型策略'),
           ]),
           h('div', {
             key: 'tabsRow',

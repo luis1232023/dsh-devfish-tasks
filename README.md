@@ -199,7 +199,7 @@ T-0007 已在进行中（同一任务），未重复创建。
 | `dispatchCwd` | — | 工人会话工作目录 |
 | `dispatchPreset` | standard | 工人会话 preset |
 | `dispatchDelaySeconds` | 2 | 派发延迟（最小 1） |
-| `modelPolicy` | null | 自动模型规则：`{ rules: [{ when: { kind, minPriority }, provider, model, reasoningEffort? }], default: { provider, model, reasoningEffort? } \| null }`；task_create 时匹配第一条并快照，无手工选模型项 |
+| `modelPolicy` | null | 自动模型规则：`{ rules: [{ when: { kind, minPriority }, provider, model, reasoningEffort? }] }`；task_create 时匹配第一条并快照；未配置/未命中/分类不清楚都继承 DSH 默认模型；无手工选模型项 |
 | `dispatchLookupSeconds` | 30 | 后台补查“未绑定会话”的活跃任务的间隔（秒，最小 0.05；只查未见 session 的活跃项） |
 | `dispatchLookupLimit` | 5 | 每轮后台补查最多几条未绑定任务 |
 | `worktreesRoot` | `<dshHome>/worktrees/dsh-devfish-tasks` | 每个 Run 的独立 worktree 根目录；仓库由 `task_create({repoPath?})` 目录在运行时识别，不需要在插件配置里注册 |
@@ -248,6 +248,10 @@ S0 基线（0.16.0）起，bundle 的 `cordis.patch.yml` 只保留安全缺省�
 
 ### 自动模型策略 `modelPolicy`
 
+**插件默认使用 DSH 默认模型，不配置默认模型。** 在 DevFish 任务台列表顶部点「模型策略」可打开配置页，
+模型下拉选项来自 DSH 已配置的模型；规则包含 `kind`（可逗号分隔多个）/ `minPriority` / 模型 / 可选 reasoning。
+保存通过 Host configEditor 写回当前 profile。
+
 ```yaml
 modelPolicy:
   rules:
@@ -261,15 +265,12 @@ modelPolicy:
     - when: { minPriority: 8 }
       provider: <provider>
       model: <model>
-  default:                           # 可选；null 或省略 = 继承 DSH 默认模型
-    provider: <provider>
-    model: <model>
 ```
 
-- 只在 `task_create` 时按 `kind`（字符串或数组）/ `minPriority` 匹配第一条规则并写入任务快照；**没有手工选模型的界面或任务参数**。
+- 只在 `task_create` 时按 `kind`（字符串或数组）/ `minPriority` 匹配第一条规则并写入任务快照；**没有任务级手工选模型参数**。
 - 任务已有快照后修改配置不会改已建任务；重试仍是该任务原模型。
-- 选中模型后派发改为：`sessionController.create` 建 worker Session → `agent.model.select` 只改该 Session 的模型 → `schedule.create(target:{kind:'session'})` 投 prompt。
-- 没有匹配规则且 `default` 为空 → 走旧 `target=new`、继承 DSH 当前默认模型。
+- **没有规则命中、任务分类为空或不清楚 → 不写模型快照 → 继承 DSH 当前默认模型**（没有插件级 default 覆盖）。
+- 命中后派发改为：`sessionController.create` 建 worker Session → `agent.model.select` 只改该 Session 的模型 → `schedule.create(target:{kind:'session'})` 投 prompt。
 - 配置了规则但当前 DSH 没有 `sessionController` 服务、模型不可用或 Agent 无法选模型时，派发失败并记录 `dispatch-failed`，不会悄悄用默认模型冒充。
 
 ## 接口（本机回环、无鉴权）

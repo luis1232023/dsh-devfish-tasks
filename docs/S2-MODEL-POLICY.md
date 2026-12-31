@@ -1,51 +1,49 @@
-# S2 自动模型策略 modelPolicy（2026-12-31）
+# S2 自动模型策略 modelPolicy + 配置界面（2026-12-31）
 
-按用户要求：**不做手工选模型 UI / 任务参数，模型只在 task_create 时由插件配置自动选择一次。**
+按要求：**插件默认使用 DSH 默认模型；只有任务分类 / 优先级命中插件配置的规则时才自动选模型。** 分类不清楚或没有规则命中时继续使用 DSH 默认模型。不提供任务级手工选择。
 
-## 配置
+## 配置界面
 
-插件配置（本机 profile 的 `cordis.patch.yml` 可在 `dsh-devfish-tasks` 行 config 里加，或直接改插件配置）：
+- DevFish 任务台列表顶部 → **「模型策略」**按钮 → 打开自动模型策略配置页。
+- 配置页读取 DSH 已配置的模型（`llm.listProviders()` + `llm.listModels(provider)`）并在下拉框中按 `provider / model` 展示。
+- 每条规则可配置：
+  - `kind`（支持逗号分隔多个，如 `code, research`）
+  - `minPriority`（可选）
+  - 模型下拉（来自 DSH 模型目录；当前配置但不在目录中的旧模型也会显示）
+  - `reasoning`（可选，自由填写 effort id）
+- 没有“默认模型”控件：界面只显示当前 DSH 默认模型（`agentDefaultModel.currentSelection()`）作为提示。
+- **清空策略** + 保存：规则为空即 `modelPolicy: null`，全部任务回到 DSH 默认模型。
+- 保存通过 Host `configEditor.edit(entry, current => ({...current, modelPolicy}))` 写回当前 profile 配置，不直接改 profile 文件；不可保存时显示 503 错误。
+- 接口：`GET /api/wechat-tasks/model-policy` 返回 `{policy, models, dshDefault}`；`POST` 接受 `{modelPolicy}`。
 
-```yaml
-modelPolicy:
-  rules:
-    - when: { kind: code }
-      provider: <provider>
-      model: <model>
-      reasoningEffort: high        # 可选
-    - when: { kind: [research, writing] }
-      provider: <provider>
-      model: <model>
-    - when: { minPriority: 8 }
-      provider: <provider>
-      model: <model>
-  default:                          # 可选；null/省略 = 继承 DSH 默认模型
-    provider: <provider>
-    model: <model>
-```
+## 解析规则
 
-- `when` 支持 `kind`（字符串/数组，大小写不敏感）和 `minPriority`（priority ≥ 值）；可同时写。
-- rules 按顺序匹配第一条；匹配不到用 `default`；都没有则继续走 DSH 默认模型（和旧逻辑一致）。
-- 结果写入 `assistant_task_models`（task_id / provider / model / reasoning_effort / source / selected_at），之后改配置不影响已有任务。
-- `source` 是 `rule:1` 或 `default`；API `/api/wechat-tasks/tasks` 的 `model` 字段返回这个快照，详情显示「模型 ...（规则 1 自动）」。
-- **没有 `model` 手工参数，也没有模型选择框**。
+- `resolveTaskModelSelection(policy, {kind, priority})` 按 rules 顺序匹配：
+  - `when.kind`：字符串或数组，大小写不敏感；
+  - `when.minPriority`：`task.priority >= minPriority`；
+  - 一条规则同时有两者时都需满足。
+- 匹配第一条后把 `{provider, model, reasoningEffort?, source:'rule:N'}` 快照到 `assistant_task_models`（只在 task_create 时；之后改配置不影响已有任务）。
+- **未命中规则 / kind 为空 / 分类不清楚 → 不写 model 快照 → 旧派发路径 `target.new` → 继承 DSH 默认模型。**
+- `modelPolicy` 不再支持配置 `default`；`normalizeModelPolicy` 遇到非空 `default` 会拒绝保存，默认模型统一由 DSH 管。
 
-## 派发方式（为什么需要 sessionController）
+## 派发
 
-DSH 的 `schedule.create` 新会话 target 只支持 `cwd` / `agentPreset`，没有 model 字段。所以命中 `modelPolicy` 的任务：
+命中规则的任务：
 
-1. `sessionController.create({cwd?, agentPreset?})` 先建一个 worker Session（尚未投 prompt）；
-2. 用 `agents.get(sessionId)` 拿 Agent，`agent.model.select({provider, model, reasoningEffort?})` 只改这个 Session 的模型；
-   - 如果 `ctx.get('llm')?.resolveCallConfig` 存在会先校验模型；
-   - **没有调用 `sessionController.selectModel`**，因为那个方法会同时改 DSH 全局默认模型；
-3. `schedule.create({target: {kind:'session', sessionId}})` 投 prompt，保证第一条 worker prompt 用的就是自动选中的模型；
-4. 若 `sessionController` 不可用 / 模型不可用 / agent.model.select 不可用，则派发失败并写 `dispatch-failed` 事件，不会悄悄用默认模型。
+1. `sessionController.create({cwd?, agentPreset?})` 先建 worker Session；
+2. `agents.get(sessionId)` 拿 Agent，先 `ctx.get('llm').resolveCallConfig(selection)` 校验，再 `agent.model.select(selection)` **只改该 Session**；
+   - 不调用会改 DSH 全局默认模型的 `sessionController.selectModel`；
+3. `schedule.create({target:{kind:'session', sessionId}})` 投 prompt，保证第一条 prompt 就是选中的模型；
+4. sessionController / 模型 / agent.model.select 不可用时派发失败并写 `dispatch-failed`，不悄悄回退。
 
-## 测试
+未命中规则的 task 保持旧行为：`schedule.create({target:{kind:'new', create:{cwd, agentPreset}}})`。
+
+## 测试 / 验证
 
 `test/s2-model-policy.test.mjs`：
-- kind=code → rule1（含 reasoningEffort），priority=8 → rule2，其余 → default；
-- 断言没有 `target.create`（先建 session）、`schedule.target = {kind:'session', sessionId}`、`agent.model.select` 收到正确 selection、`assistant_task_models` 快照正确；
-- sessionController 不可用时 dispatch_state='failed'、schedule.create 0 次、`dispatch-failed` 记录 `model-policy-unavailable`。
+- kind=code → rule1（含 reasoningEffort），priority=8 → rule2；
+- kind=general priority=0 → 无 `assistant_task_models` 行、**不调 sessionController**、schedule 用 `target.new`；
+- `target sessionId`、`agent.model.select` 的 selection、快照 source 正确；
+- sessionController 不可用时 dispatch_state=failed、schedule.create 0 次、`dispatch-failed` 记录 `model-policy-unavailable`。
 
-全量 78/78 pass。实机 reload 后 `assistant_task_models` 表存在、integrity ok；当前 profile 未配置任何 modelPolicy → modelPolicy=null，行为与以前一致（继承 DSH 默认模型）。
+全量测试通过（78+，含旧测试）；实机 reload 后插件 active，当前 profile 未配置策略 → 全部任务继承 DSH 默认模型。

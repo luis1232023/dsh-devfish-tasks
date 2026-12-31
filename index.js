@@ -483,7 +483,7 @@ function normalizeModelSelection(raw) {
   return selection
 }
 
-/** 按插件配置 modelPolicy.rules 顺序匹配任务 kind / priority；默认 null（继承 DSH 默认模型）。 */
+/** 按插件配置 modelPolicy.rules 顺序匹配任务 kind / priority；没匹配上返回 null（继承 DSH 默认模型）。 */
 function resolveTaskModelSelection(policy, { kind = null, priority = 0 } = {}) {
   if (!policy || typeof policy !== 'object') return null
   const taskKind = typeof kind === 'string' ? kind.trim().toLowerCase() : ''
@@ -505,8 +505,50 @@ function resolveTaskModelSelection(policy, { kind = null, priority = 0 } = {}) {
     const selection = normalizeModelSelection(rule)
     if (selection) return { ...selection, source: `rule:${index + 1}` }
   }
-  const fallback = normalizeModelSelection(policy.default)
-  return fallback ? { ...fallback, source: 'default' } : null
+  return null
+}
+
+/** 校验并规整 modelPolicy 配置（供 Config 页面保存用）。 */
+function normalizeModelPolicy(raw) {
+  if (raw === null || raw === undefined) return { ok: true, policy: null }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'modelPolicy 必须是对象或 null' }
+  const rules = []
+  const rawRules = Array.isArray(raw.rules) ? raw.rules : []
+  if (rawRules.length > 50) return { ok: false, error: 'modelPolicy.rules 最多 50 条' }
+  for (let index = 0; index < rawRules.length; index += 1) {
+    const rawRule = rawRules[index]
+    if (!rawRule || typeof rawRule !== 'object' || Array.isArray(rawRule)) {
+      return { ok: false, error: `规则 ${index + 1} 必须是对象` }
+    }
+    const selection = normalizeModelSelection(rawRule)
+    if (!selection) return { ok: false, error: `规则 ${index + 1} 缺 provider 或 model` }
+    const rawWhen = rawRule.when && typeof rawRule.when === 'object' && !Array.isArray(rawRule.when) ? rawRule.when : {}
+    const when = {}
+    if (rawWhen.kind !== undefined) {
+      const values = Array.isArray(rawWhen.kind) ? rawWhen.kind : [rawWhen.kind]
+      const kinds = [...new Set(values
+        .filter((value) => typeof value === 'string')
+        .map((value) => value.trim().toLowerCase()).filter(Boolean))]
+      if (values.some((value) => typeof value !== 'string') || values.length === 0 || kinds.length === 0) {
+        return { ok: false, error: `规则 ${index + 1} 的 when.kind 必须是非空字符串或字符串数组` }
+      }
+      when.kind = kinds.length === 1 ? kinds[0] : kinds
+    }
+    if (rawWhen.minPriority !== undefined) {
+      const minPriority = Number(rawWhen.minPriority)
+      if (!Number.isFinite(minPriority)) return { ok: false, error: `规则 ${index + 1} 的 when.minPriority 必须是数字` }
+      when.minPriority = minPriority
+    }
+    if (Object.keys(when).length === 0) {
+      return { ok: false, error: `规则 ${index + 1} 至少要设置 kind 或 minPriority` }
+    }
+    rules.push({ when, ...selection })
+  }
+  if (raw.default !== null && raw.default !== undefined) {
+    return { ok: false, error: '默认模型由 DSH 管理，modelPolicy 不需要配置 default' }
+  }
+  if (rules.length === 0) return { ok: true, policy: null }
+  return { ok: true, policy: { rules } }
 }
 
 function resolveDshHome() {
@@ -4347,6 +4389,76 @@ function captureFeedbackCandidate(session, event) {
         }
       },
     }), 'dsh-devfish-tasks: route memory')
+
+    scoped.effect(() => scoped.webServer.register({
+      kind: 'exact',
+      path: '/api/wechat-tasks/model-policy',
+      handler(req, res) {
+        if (req.method === 'GET') {
+          void (async () => {
+            try {
+              const models = []
+              const llmApi = typeof ctx.get === 'function' ? ctx.get('llm') : null
+              if (llmApi && typeof llmApi.listProviders === 'function' && typeof llmApi.listModels === 'function') {
+                let providers = []
+                try { providers = await llmApi.listProviders() } catch { /* 模型目录不可用时仍返回空列表 */ }
+                for (const provider of providers ?? []) {
+                  try {
+                    const list = await llmApi.listModels(provider.id)
+                    for (const model of list ?? []) {
+                      models.push({
+                        provider: provider.id, providerName: provider.name ?? provider.id,
+                        id: model.id, name: model.name ?? model.id, description: model.description ?? null,
+                      })
+                    }
+                  } catch { /* 单个 provider 目录失败不阻断其它 provider */ }
+                }
+              }
+              let dshDefault = null
+              try {
+                const defaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : null
+                if (defaultModel && typeof defaultModel.currentSelection === 'function') dshDefault = defaultModel.currentSelection()
+              } catch { /* 默认选择只用于界面提示 */ }
+              reply(res, 200, { policy: taskModelPolicy, models, dshDefault })
+            } catch (error) {
+              reply(res, 500, { error: String(error?.message ?? error) })
+            }
+          })()
+          return
+        }
+        if (req.method !== 'POST') {
+          reply(res, 405, { ok: false, error: 'method-not-allowed' })
+          return
+        }
+        let raw = ''
+        req.on('data', (chunk) => {
+          raw += chunk
+          if (raw.length > 65536) req.destroy()
+        })
+        req.on('end', () => {
+          void (async () => {
+            try {
+              const payload = JSON.parse(raw || '{}')
+              const normalized = normalizeModelPolicy(payload?.modelPolicy === undefined ? payload : payload.modelPolicy)
+              if (!normalized.ok) {
+                reply(res, 400, { ok: false, error: normalized.error })
+                return
+              }
+              const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : null
+              const entry = ctx.fiber?.entry
+              if (!editor || !entry || typeof editor.edit !== 'function') {
+                reply(res, 503, { ok: false, error: '当前 profile 不支持保存插件配置' })
+                return
+              }
+              await editor.edit(entry, (current) => ({ ...current, modelPolicy: normalized.policy }))
+              reply(res, 200, { ok: true, modelPolicy: normalized.policy })
+            } catch (error) {
+              reply(res, 400, { ok: false, error: String(error?.message ?? error) })
+            }
+          })()
+        })
+      },
+    }), 'dsh-devfish-tasks: route model policy')
 
   })
 

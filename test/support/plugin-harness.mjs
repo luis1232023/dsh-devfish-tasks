@@ -50,7 +50,7 @@ export async function waitFor(check, { timeout = 2000, interval = 20 } = {}) {
  *   - h.sent 全程只到内存 stub，绝不会触碰真实 dshIm / 微信。
  */
 export function createPluginHarness(config = {}, options = {}) {
-  const { sendResult = (content, count) => ({ sent: true }), clock = null, keepDir = false, webServer = false, agents = null, sessionController = null } = options
+  const { sendResult = (content, count) => ({ sent: true }), clock = null, keepDir = false, webServer = false, agents = null, sessionController = null, services = {}, fiberEntry = null } = options
 
   const dir = mkdtempSync(join(tmpdir(), 'dsh-devfish-tasks-test-'))
   const dbPath = join(dir, 'tasks.db')
@@ -126,6 +126,8 @@ export function createPluginHarness(config = {}, options = {}) {
     effect(factory) {
       return addCleanup(factory())
     },
+    get(name) { return services[name] },
+    ...(fiberEntry ? { fiber: { entry: fiberEntry } } : {}),
     on(name, handler) {
       const list = listeners.get(name) ?? []
       list.push(handler)
