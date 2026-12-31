@@ -576,29 +576,34 @@ window.__ModuleLoader__.load({
         h('div', { key: 'head', style: s.head }, [
           h('div', { key: 'row', style: s.headRow }, [
             h('h2', { key: 'title', style: s.title }, 'DevFish 任务台'),
-            h('span', { key: 'count', style: s.count }, total ? `${total} 条` : ''),
           ]),
-          h('div', { key: 'tabs', style: s.tabs },
-            TABS.filter((t) => (t.key !== 'cancelled' && t.key !== 'proposed')
-              || (counts?.[t.key] ?? 0) > 0).map((t) => h(Tab, {
-              key: t.key,
-              tab: t,
-              active: tab === t.key,
-              count: tabCount(t.key),
-              onClick: () => { setTab(t.key); setShowAllDone(false) },
-            }))),
-          h('input', {
-            key: 'search', type: 'search', value: query,
-            placeholder: '搜索任务号 / 标题', 'aria-label': '搜索任务号或标题',
-            onChange: (event) => { setQuery(event.target.value); setShowAllDone(false) },
-            style: {
-              width: '220px', maxWidth: '100%', alignSelf: 'flex-end', boxSizing: 'border-box',
-              border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))',
-              borderRadius: '8px', padding: '6px 9px', fontSize: '12px',
-              background: 'var(--dsw-alias-bg-layer-2, transparent)',
-              color: 'var(--dsw-alias-label-primary, inherit)',
-            },
-          }),
+          h('div', {
+            key: 'tabsRow',
+            style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', width: '100%' },
+          }, [
+            h('div', { key: 'tabs', style: { ...s.tabs, alignSelf: 'center' } },
+              TABS.filter((t) => (t.key !== 'cancelled' && t.key !== 'proposed')
+                || (counts?.[t.key] ?? 0) > 0).map((t) => h(Tab, {
+                key: t.key,
+                tab: t,
+                active: tab === t.key,
+                count: tabCount(t.key),
+                onClick: () => { setTab(t.key); setShowAllDone(false) },
+              }))),
+            h('input', {
+              key: 'search', type: 'search', value: query,
+              placeholder: '搜索任务号 / 标题', 'aria-label': '搜索任务号或标题',
+              onChange: (event) => { setQuery(event.target.value); setShowAllDone(false) },
+              style: {
+                width: '220px', maxWidth: '100%', marginLeft: 'auto', boxSizing: 'border-box',
+                alignSelf: 'center',
+                border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))',
+                borderRadius: '8px', padding: '6px 9px', fontSize: '12px',
+                background: 'var(--dsw-alias-bg-layer-2, transparent)',
+                color: 'var(--dsw-alias-label-primary, inherit)',
+              },
+            }),
+          ]),
         ]),
         (pendingApprovalCount > 0 || pausedCount > 0) ? h('div', {
           key: 'alerts', style: { display: 'flex', gap: '8px', flexWrap: 'wrap', padding: '0 16px 8px' },
