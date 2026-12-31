@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevFish 任务台 · 界面优化 demo</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --panel-2: #f9fafb;
+    --line: #e5e8ee;
+    --text: #161b26;
+    --secondary: #5c6576;
+    --muted: #8c95a5;
+    --brand: #3568e8;
+    --brand-soft: #edf2ff;
+    --green: #16864d;
+    --green-soft: #eaf8f0;
+    --amber: #a35c00;
+    --amber-soft: #fff5df;
+    --red: #c72c3b;
+    --red-soft: #fff0f2;
+    --shadow: 0 10px 30px rgba(20, 35, 70, .08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11151d; --panel: #191f2a; --panel-2: #151b24; --line: #2a3241;
+      --text: #edf1f7; --secondary: #a8b2c4; --muted: #778399; --brand: #7ea2ff;
+      --brand-soft: #1b2b52; --green: #60d394; --green-soft: #163326; --amber: #fdbb5b;
+      --amber-soft: #372a14; --red: #ff8791; --red-soft: #3b1e24;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif; }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
+  .demo-note { text-align: center; color: var(--muted); font-size: 12px; padding: 14px 16px 0; }
+  .app { max-width: 980px; margin: 0 auto; padding: 12px 22px 38px; }
+  .hero { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); overflow: hidden; }
+  .hero-head { padding: 22px 24px 14px; display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }
+  .eyebrow { color: var(--brand); font-size: 12px; font-weight: 700; letter-spacing: .08em; margin-bottom: 6px; }
+  h1 { margin: 0; font-size: 24px; line-height: 1.25; letter-spacing: -.02em; }
+  .sub { margin: 6px 0 0; color: var(--secondary); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; white-space: nowrap; background: var(--panel-2); }
+  .toolbar { padding: 0 24px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 12px; background: var(--panel-2); }
+  .tab { border: 0; border-radius: 9px; background: transparent; color: var(--secondary); padding: 6px 11px; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; }
+  .tab b { font-weight: 600; color: var(--muted); }
+  .tab.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(20,30,50,.12); }
+  .tab.active b { color: var(--brand); }
+  .search { margin-left: auto; position: relative; }
+  .search input { width: 190px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); padding: 7px 11px 7px 30px; outline: none; }
+  .search input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .search:before { content: "⌕"; position: absolute; left: 10px; top: 4px; color: var(--muted); font-size: 18px; }
+  .notice-row { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 24px 12px; }
+  .notice { cursor: pointer; border: 0; border-radius: 10px; padding: 7px 11px; font-size: 12px; background: var(--amber-soft); color: var(--amber); }
+  .notice.blue { background: var(--brand-soft); color: var(--brand); }
+  .body { border-top: 1px solid var(--line); max-height: 650px; overflow: auto; padding: 4px 24px 18px; }
+  .group-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 14px 2px 8px; background: var(--panel); color: var(--secondary); font-size: 12px; font-weight: 700; letter-spacing: .02em; }
+  .group-head .n { color: var(--muted); font-weight: 500; margin-left: 3px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+  .dot.run { background: var(--brand); } .dot.ok { background: var(--green); } .dot.warn { background: #e19a2a; } .dot.bad { background: var(--red); } .dot.dim { background: var(--muted); }
+  .card { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; background: var(--panel); padding: 12px 14px 11px; cursor: pointer; transition: border-color .12s, box-shadow .12s, transform .12s; }
+  .card:hover, .card:focus-visible { border-color: var(--brand); box-shadow: 0 3px 14px rgba(40,80,160,.10); outline: none; }
+  .card-top { display: flex; align-items: center; gap: 8px; }
+  .id { color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .time { margin-left: auto; color: var(--muted); font-size: 11px; }
+  .title { margin-top: 5px; font-weight: 600; letter-spacing: -.01em; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; color: var(--secondary); font-size: 12px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 8px; background: var(--panel-2); color: var(--secondary); font-size: 11px; white-space: nowrap; }
+  .chip.brand { background: var(--brand-soft); color: var(--brand); } .chip.amber { background: var(--amber-soft); color: var(--amber); } .chip.green { background: var(--green-soft); color: var(--green); } .chip.red { background: var(--red-soft); color: var(--red); }
+  .meta .quiet { color: var(--muted); }
+  .error { color: var(--red); }
+  .more { width: 100%; border: 1px dashed var(--line); background: var(--panel-2); color: var(--secondary); border-radius: 10px; padding: 8px 10px; margin-top: 2px; }
+  .more:hover { border-color: var(--brand); color: var(--brand); }
+  .hidden { display: none !important; }
+  .empty { padding: 34px 10px; text-align: center; color: var(--secondary); }
+  .foot { margin: 14px 2px 0; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .drawer-wrap { position: fixed; inset: 0; background: rgba(12,18,30,.30); display: flex; align-items: stretch; justify-content: flex-end; z-index: 10; }
+  .drawer-wrap.hidden { display: none; }
+  .drawer { width: min(440px, 94vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -10px 0 30px rgba(20,35,70,.15); padding: 22px; overflow: auto; }
+  .drawer .close { float: right; border: 0; background: var(--panel-2); color: var(--secondary); width: 30px; height: 30px; border-radius: 8px; }
+  .drawer h2 { margin: 10px 0 0; font-size: 20px; line-height: 1.35; letter-spacing: -.015em; }
+  .drawer .row-label { color: var(--muted); font-size: 11px; letter-spacing: .04em; margin: 18px 0 6px; font-weight: 700; }
+  .drawer .quote { border-left: 3px solid var(--line); padding: 4px 0 4px 11px; color: var(--secondary); white-space: pre-line; }
+  .kv { display: grid; grid-template-columns: 70px 1fr; gap: 7px 10px; font-size: 12px; }
+  .kv .k { color: var(--muted); } .kv .v { color: var(--text); overflow-wrap: anywhere; }
+  .drawer .approve-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--amber-soft); color: var(--amber); }
+  .drawer .approve-box code { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 13px; color: var(--text); }
+  .drawer-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+  .btn { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 9px; padding: 7px 11px; } .btn.primary { background: var(--brand); border-color: var(--brand); color: white; } .btn.danger { color: var(--red); }
+  .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: #1f2937; color: #fff; padding: 8px 14px; border-radius: 10px; font-size: 12px; z-index: 30; box-shadow: 0 8px 20px rgba(0,0,0,.2); }
+  @media (max-width: 700px) { .app { padding: 8px 10px 24px; } .hero-head, .toolbar, .notice-row { padding-left: 14px; padding-right: 14px; } .body { padding-left: 14px; padding-right: 14px; } .search { margin-left: 0; width: 100%; } .search input { width: 100%; } .hero-head { flex-direction: column; } }
+</style>
+</head>
+<body>
+<div class="demo-note">界面优化示意 · HTML demo（非真实数据，仅展示信息层级与交互）</div>
+<main class="app">
+  <section class="hero">
+    <div class="hero-head">
+      <div>
+        <div class="eyebrow">DEVFISH TASK DESK</div>
+        <h1>DevFish 任务台</h1>
+        <p class="sub">任务信箱 · 执行控制</p>
+      </div>
+      <span class="badge">● 本地投影 · 3 秒刷新</span>
+    </div>
+
+    <div class="toolbar">
+      <div class="tabs" id="tabs" role="tablist" aria-label="状态筛选"></div>
+      <label class="search"><input id="search" type="search" placeholder="搜索任务号 / 标题" aria-label="搜索任务号或标题"></label>
+    </div>
+
+    <div class="notice-row" id="notices"></div>
+    <div class="body" id="list"></div>
+    <div class="foot">
+      <span>只显示必要信息：完成通知折叠，内部 worker 标识弱化</span>
+      <span id="showing"></span>
+    </div>
+  </section>
+</main>
+
+<div class="drawer-wrap hidden" id="drawerWrap" role="dialog" aria-modal="true" aria-label="任务详情">
+  <aside class="drawer" id="drawer"></aside>
+</div>
+
+<script>
+  const tasks = [
+    { id: 'T-0204', status: 'running', state: 'waiting-approval', title: '给结算页补空状态，并确认是否合并到 dev', updated: '2 分钟前', worker: 'worker-a', notice: '', approval: { code: '7F3A', tool: 'pwsh', reason: '需要执行一次只读检查以定位线上错误' }, body: '改结算页空状态；先不要合并，等我确认。\n验收：空列表/网络失败都能看到明确提示。', meta: ['等审批'] },
+    { id: 'T-0203', status: 'running', state: 'working', title: '排查支付回调偶发超时', updated: '5 分钟前', worker: 'task-0203', notice: '', body: '只读排查日志，不改代码。', meta: [] },
+    { id: 'T-0202', status: 'running', state: 'paused', title: '修改订单导出格式（等待确认字段）', updated: '12 分钟前', worker: 'task-0202', notice: '', body: '用户暂停：先确认导出的字段顺序。', meta: ['已暂停'] },
+    { id: 'T-0201', status: 'running', state: 'stopping', title: '整理运营后台的权限说明文档', updated: '18 分钟前', worker: 'task-0201', notice: '', body: '正在等待宿主确认停止：whenIdle。', meta: ['停止中'] },
+    { id: 'T-0200', status: 'pending', state: null, title: '检查 H5 预览环境为什么一直 loading', updated: '23 分钟前', worker: null, notice: '', body: '只读检查，不修改代码。', meta: ['已提交调度，等待绑定会话'] },
+    { id: 'T-0199', status: 'done', state: null, title: '修复 H5 登录态刷新后丢用户信息', updated: '今天 09:42', worker: 'task-0199', notice: '', body: '已修复：刷新后从 storage 恢复会话；补充了回归测试。', meta: [] },
+    { id: 'T-0198', status: 'done', state: null, title: '给 cq-h5-merchant 的结算页补空态', updated: '今天 09:30', worker: 'task-0198', notice: '', body: '新增空状态组件和两个边界用例。', meta: [] },
+    { id: 'T-0197', status: 'done', state: null, title: '升级后台登录页的图标依赖', updated: '今天 09:05', worker: 'task-0197', notice: '', body: '依赖升级和构建通过。', meta: [] },
+    { id: 'T-0196', status: 'done', state: null, title: '梳理订单接口的慢查询', updated: '今天 08:42', worker: 'task-0196', notice: '', body: '只读结论：两个缺少索引的查询。', meta: [] },
+    { id: 'T-0195', status: 'done', state: null, title: '生成运营后台本周数据核对报告', updated: '今天 08:10', worker: 'task-0195', notice: '', body: '报告已生成。', meta: [] },
+    { id: 'T-0194', status: 'done', state: null, title: '补一个 README 的环境变量说明', updated: '昨天 22:31', worker: 'task-0194', notice: '', body: 'README 已更新。', meta: [] },
+    { id: 'T-0193', status: 'done', state: null, title: '确认服务依赖升级是否影响 Java 17', updated: '昨天 21:10', worker: 'task-0193', notice: '', body: '已确认版本兼容。', meta: [] },
+    { id: 'T-0192', status: 'done', state: null, title: '分析数据看板加载慢的原因', updated: '昨天 19:02', worker: 'task-0192', notice: '', body: '两个慢查询已定位。', meta: [] },
+    { id: 'T-0191', status: 'done', state: null, title: '给错误提示补用户能看懂的中文文案', updated: '昨天 17:25', worker: 'task-0191', notice: '', body: '已整理统一文案。', meta: [] },
+    { id: 'T-0190', status: 'done', state: null, title: '检查移动端页面在 320 宽度下的换行', updated: '昨天 16:40', worker: 'task-0190', notice: '', body: '已确认并修复。', meta: [] },
+    { id: 'T-0189', status: 'done', state: null, title: '核对开发分支和 master 的差异', updated: '昨天 15:12', worker: 'task-0189', notice: '', body: '只读核对完成。', meta: [] },
+    { id: 'T-0188', status: 'failed', state: null, title: '更新接口文档中的订单状态字段', updated: '昨天 14:03', worker: 'task-0188', notice: '发送失败', error: '构建失败：锁文件不匹配', body: '失败原因：lockfile 不一致。', meta: [] },
+    { id: 'T-0187', status: 'failed', state: null, title: '部署小程序体验版', updated: '昨天 12:30', worker: 'task-0187', notice: '', error: '缺少审批码，未执行发布', body: '没有审批放行，任务终止。', meta: [] },
+    { id: 'T-0186', status: 'cancelled', state: null, title: '重命名旧的图表组件目录', updated: '昨天 11:18', worker: 'task-0186', notice: '', body: '用户取消：不改了。', meta: [] },
+    { id: 'T-0185', status: 'cancelled', state: null, title: '生成一份临时的课程汇总表', updated: '昨天 10:00', worker: 'task-0185', notice: '', body: '用户取消。', meta: [] }
+  ];
+  const tabs = [
+    ['all', '全部'], ['running', '进行中'], ['pending', '待处理'], ['done', '完成'], ['failed', '失败'], ['cancelled', '取消']
+  ];
+  const labels = { all: '全部', running: '进行中', pending: '待处理', done: '完成', failed: '失败', cancelled: '取消' };
+  const icons = { running: 'run', pending: 'warn', done: 'ok', failed: 'bad', cancelled: 'dim' };
+  let activeTab = 'all', keyword = '', showAllDone = false;
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+
+  function matches(task) {
+    if (activeTab !== 'all' && task.status !== activeTab) return false;
+    if (keyword) { const k = keyword.toLowerCase(); if (!task.id.toLowerCase().includes(k) && !task.title.toLowerCase().includes(k)) return false; }
+    return true;
+  }
+
+  function chip(text, kind) { return el('span', 'chip ' + (kind || ''), text); }
+
+  function renderTabs() {
+    const tabsEl = $('#tabs'); tabsEl.innerHTML = '';
+    for (const [key, label] of tabs) {
+      const count = tasks.filter(t => key === 'all' || t.status === key).length;
+      if ((key === 'cancelled') && count === 0) continue;
+      const b = el('button', 'tab' + (activeTab === key ? ' active' : ''));
+      b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', activeTab === key);
+      b.append(document.createTextNode(label));
+      b.append(el('b', '', String(count)));
+      b.onclick = () => { activeTab = key; render(); };
+      tabsEl.append(b);
+    }
+  }
+
+  function renderNotices() {
+    const wrap = $('#notices'); wrap.innerHTML = '';
+    const approvals = tasks.filter(t => t.state === 'waiting-approval').length;
+    const paused = tasks.filter(t => t.state === 'paused').length;
+    if (approvals) { const b = el('button', 'notice', `⚠ ${approvals} 个任务等审批 · 带审批码回复`); b.onclick = () => openTask(tasks.find(t => t.state === 'waiting-approval')); wrap.append(b); }
+    if (paused) { const b = el('button', 'notice blue', `${paused} 个任务已暂停 · 等待 task_resume`); b.onclick = () => openTask(tasks.find(t => t.state === 'paused')); wrap.append(b); }
+    if (!approvals && !paused) { const b = el('div', 'notice blue'); b.textContent = '没有需要你立刻处理的任务'; wrap.append(b); }
+  }
+
+  function card(task) {
+    const c = el('article', 'card'); c.tabIndex = 0; c.setAttribute('role', 'button');
+    c.onclick = () => openTask(task); c.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') openTask(task); };
+    const top = el('div', 'card-top');
+    top.append(el('span', 'dot ' + (task.state === 'paused' || task.state === 'stopping' ? 'warn' : icons[task.status])));
+    top.append(el('span', 'id', task.id)); top.append(el('span', 'time', task.updated));
+    c.append(top); c.append(el('div', 'title', task.title));
+    const meta = el('div', 'meta');
+    if (task.state === 'waiting-approval') meta.append(chip('等审批 · 审批码 ' + task.approval.code, 'amber'));
+    if (task.state === 'paused') meta.append(chip('已暂停', 'amber'));
+    if (task.state === 'stopping') meta.append(chip('停止中', 'amber'));
+    if (task.status === 'pending' && task.worker === null) meta.append(chip('待派发'));
+    for (const m of task.meta) if (!['等审批', '已暂停', '停止中'].includes(m)) meta.append(chip(m));
+    if (task.status === 'running' && !task.state) meta.append(chip('执行中', 'brand'));
+    if (task.status === 'done') {
+      // 正常完成的「通知已受理」是默认值：弱化为安静的小字，避免每行重复抢注意力。
+      meta.append(el('span', 'quiet', task.notice || '通知：已受理'));
+    } else if (task.notice) meta.append(el('span', '', `通知：${task.notice}`));
+    if (task.error) meta.append(el('span', 'error', task.error));
+    if (meta.childNodes.length) c.append(meta);
+    return c;
+  }
+
+  function render() {
+    renderTabs(); renderNotices();
+    const list = $('#list'); list.innerHTML = '';
+    const visible = tasks.filter(matches);
+    $('#showing').textContent = `显示 ${visible.length} / ${tasks.length} 个任务`;
+    if (!visible.length) { list.append(el('div', 'empty', '没有符合条件的任务。试试别的关键词或分类。')); return; }
+    const order = ['running', 'pending', 'done', 'failed', 'cancelled'];
+    for (const status of order) {
+      const all = visible.filter(t => t.status === status); if (!all.length) continue;
+      const group = el('section'); const head = el('div', 'group-head');
+      head.append(el('span', 'dot ' + icons[status])); head.append(document.createTextNode(labels[status])); head.append(el('span', 'n', String(all.length)));
+      group.append(head);
+      let shown = all, rest = [];
+      if (status === 'done' && !showAllDone && all.length > 5) { shown = all.slice(0, 5); rest = all.slice(5); }
+      shown.forEach(t => group.append(card(t)));
+      if (rest.length) {
+        const b = el('button', 'more', `展开更多已完成任务（另外 ${rest.length} 个）`); b.onclick = () => { showAllDone = true; render(); }; group.append(b);
+      }
+      if (status === 'done' && showAllDone && all.length > 5) {
+        const b = el('button', 'more', '收起已完成任务'); b.onclick = () => { showAllDone = false; render(); }; group.append(b);
+      }
+      list.append(group);
+    }
+  }
+
+  function kv(k, v) { const r = el('div'); r.style.display = 'contents'; r.append(el('span', 'k', k)); r.append(el('span', 'v', v)); return r; }
+
+  function openTask(task) {
+    if (!task) return;
+    const d = $('#drawer'); d.innerHTML = '';
+    const close = el('button', 'close', '✕'); close.setAttribute('aria-label', '关闭详情'); close.onclick = closeDrawer; d.append(close);
+    const head = el('div', 'card-top'); head.append(el('span', 'dot ' + (task.state === 'paused' || task.state === 'stopping' ? 'warn' : icons[task.status]))); head.append(el('span', 'id', task.id)); d.append(head);
+    d.append(el('h2', '', task.title));
+    const topMeta = el('div', 'meta');
+    if (task.state === 'waiting-approval') topMeta.append(chip('待审批', 'amber'));
+    if (task.state === 'paused') topMeta.append(chip('已暂停', 'amber'));
+    if (task.state === 'stopping') topMeta.append(chip('停止中', 'amber'));
+    topMeta.append(chip(labels[task.status], task.status === 'running' ? 'brand' : ''));
+    d.append(topMeta);
+
+    if (task.state === 'waiting-approval') {
+      const box = el('div', 'approve-box'); box.style.marginTop = '16px';
+      box.append(el('div', '', '工人卡在审批，请到微信回复（审批码一次性有效）：'));
+      const line = el('div'); line.style.marginTop = '8px';
+      const code = el('code', '', `批准 ${task.id} ${task.approval.code}`); line.append(code); line.append(document.createTextNode(' 或 ')); line.append(el('code', '', `拒绝 ${task.id} ${task.approval.code}`)); box.append(line);
+      d.append(box);
+    }
+    d.append(el('div', 'row-label', '任务要求')); d.append(el('div', 'quote', task.body));
+    d.append(el('div', 'row-label', '执行信息'));
+    const k = el('div', 'kv');
+    k.append(kv('状态', task.state === 'waiting-approval' ? '等待审批（一次性码）' : task.state === 'paused' ? '已暂停（保留任务与 Run）' : task.state === 'stopping' ? '停止中（等宿主确认）' : labels[task.status]));
+    k.append(kv('更新时间', task.updated));
+    k.append(kv('通知', task.notice || (task.status === 'done' ? '已受理' : '—')));
+    k.append(kv('工作区', task.state === 'paused' ? 'worktree 保留，可 task_resume 恢复' : task.state === 'stopping' ? 'whenIdle 确认前不宣称已停止' : '本地投影 · 不轮询历史调度'));
+    d.append(k);
+
+    const actions = el('div', 'drawer-actions');
+    const open = el('button', 'btn primary', '打开工人会话'); open.onclick = () => toast('Demo：这里调用 openSession(task.sessionId)'); actions.append(open);
+    if (task.state === 'paused') { const b = el('button', 'btn', '继续任务'); b.onclick = () => toast('Demo：task_resume'); actions.append(b); }
+    if (task.status === 'running' && task.state !== 'stopping' && task.state !== 'paused') { const b = el('button', 'btn danger', '取消任务'); b.onclick = () => toast('Demo：task_cancel → stopping → 宿主确认'); actions.append(b); }
+    if (task.status === 'failed' || task.status === 'cancelled') { const b = el('button', 'btn', '重试'); b.onclick = () => toast('Demo：retry 新 Run'); actions.append(b); }
+    d.append(actions);
+    $('#drawerWrap').classList.remove('hidden');
+  }
+  function closeDrawer() { $('#drawerWrap').classList.add('hidden'); }
+  $('#drawerWrap').onclick = (e) => { if (e.target.id === 'drawerWrap') closeDrawer(); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+  let toastTimer = null;
+  function toast(text) { document.querySelectorAll('.toast').forEach(n => n.remove()); const n = el('div', 'toast', text); document.body.append(n); clearTimeout(toastTimer); toastTimer = setTimeout(() => n.remove(), 1800); }
+  $('#search').addEventListener('input', (e) => { keyword = e.target.value.trim(); showAllDone = false; render(); });
+  render();
+</script>
+</body>
+</html>

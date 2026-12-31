@@ -1,0 +1,35 @@
+# 微信任务信箱：独立 bundle，不改动 @xmanrui/dsh-im。
+# 安装由 plugin_manager install_bundle 完成，本文件只负责插入自己的 entry。
+#
+# 安全缺省：不绑定任何设备 / 收件目标，不自动派发，不允许写仓库。
+# 设备值（botId、targetId、dispatchCwd）与个人化设置放在本机 profile 的
+# cordis.patch.yml 里，用同 id 覆盖。Loader 的 config 是整份替换，不是深合并；
+# 覆盖时要把该行需要的字段写全（见 README「配置」）。
+- insert:
+    - id: dsh-devfish-tasks
+      name: '@local/dsh-devfish-tasks'
+      config:
+        # 认领任务的默认租约（分钟）
+        leaseMinutes: 30
+        # 安装后默认不自动派发；本机需要时在 profile 覆盖中设为 true 并提供 dispatchCwd
+        dispatch: false
+        dispatchPreset: standard
+        dispatchDelaySeconds: 2
+        # 是否把 /task 分流规则注入系统提示（仅微信通道绑定会话生效）
+        routingPrompt: true
+        # 默认不自动拟建：普通问题直接答，明确执行需求直接建任务。
+        triageRequireConfirm: false
+        proposalTtlMinutes: 120
+        # 默认不允许写仓库；由本机 profile 明确放开
+        allowRepoWrites: false
+        # 审批转发：任务会话卡在审批时发微信，用户回「批准 T-xxxx」由 task_decide 回填
+        approvalForward: true
+        approvalTimeoutMinutes: 10
+        # 成功完成进 SQLite 摘要队列；失败 / 审批 / 看门狗仍即时提醒
+        digestNotifications: true
+        digestIntervalMinutes: 120
+        digestMaxItems: 5
+        digestSummaryChars: 160
+        digestQuietStart: '22:30'
+        digestQuietEnd: '08:00'
+        digestSweepSeconds: 30

@@ -1,0 +1,183 @@
+﻿{
+  "schema": "dsh-devfish-tasks.s0-health.v1",
+  "generatedAt": "2026-12-30T08:27:27.506Z",
+  "readOnly": true,
+  "plugin": {
+    "name": "@local/dsh-devfish-tasks",
+    "version": "0.16.0",
+    "path": "C:\\Users\\29927\\Documents\\deepseek-harness\\default-workspace\\dsh-devfish-tasks"
+  },
+  "baseline": {
+    "sourceFiles": 27,
+    "zip": {
+      "path": "C:\\Users\\29927\\Documents\\deepseek-harness\\default-workspace\\dsh-devfish-tasks.zip",
+      "sha256": "9EF602EE227E5B296491D8C6DFE86871298C9CA8ED8F2E0030B521217BAB3C4C",
+      "referenceSha256": "9EF602EE227E5B296491D8C6DFE86871298C9CA8ED8F2E0030B521217BAB3C4C",
+      "matchesReference": true
+    },
+    "installedLinkTargetsSource": true
+  },
+  "config": {
+    "template": {
+      "keys": [
+        "leaseMinutes",
+        "dispatch",
+        "dispatchPreset",
+        "dispatchDelaySeconds",
+        "routingPrompt",
+        "triageRequireConfirm",
+        "proposalTtlMinutes",
+        "allowRepoWrites",
+        "approvalForward",
+        "approvalTimeoutMinutes",
+        "digestNotifications",
+        "digestIntervalMinutes",
+        "digestMaxItems",
+        "digestSummaryChars",
+        "digestQuietStart",
+        "digestQuietEnd",
+        "digestSweepSeconds"
+      ],
+      "hasBotId": false,
+      "hasTargetId": false,
+      "hasDispatchCwd": false,
+      "dispatch": "false",
+      "allowRepoWrites": "false"
+    },
+    "localOverride": {
+      "present": true,
+      "keys": [
+        "botId",
+        "targetId",
+        "leaseMinutes",
+        "dispatch",
+        "dispatchCwd",
+        "dispatchPreset",
+        "dispatchDelaySeconds",
+        "routingPrompt",
+        "triageRequireConfirm",
+        "proposalTtlMinutes",
+        "allowRepoWrites",
+        "approvalForward",
+        "approvalTimeoutMinutes",
+        "digestNotifications",
+        "digestIntervalMinutes",
+        "digestMaxItems",
+        "digestSummaryChars",
+        "digestQuietStart",
+        "digestQuietEnd",
+        "digestSweepSeconds"
+      ],
+      "hasBotId": true,
+      "hasTargetId": true,
+      "hasDispatchCwd": true
+    }
+  },
+  "tools": {
+    "count": 18,
+    "names": [
+      "memory_forget",
+      "memory_reflection_ack",
+      "memory_reflection_brief",
+      "memory_remember",
+      "memory_search",
+      "notification_insights",
+      "task_append",
+      "task_cancel",
+      "task_claim",
+      "task_command",
+      "task_confirm",
+      "task_create",
+      "task_decide",
+      "task_fail",
+      "task_finish",
+      "task_get",
+      "task_list",
+      "wechat_test_notify"
+    ],
+    "expectedCount": 18,
+    "missing": [],
+    "allExpectedPresent": true
+  },
+  "checks": [
+    {
+      "id": "tools.visibility",
+      "capability": "工具实际可见性",
+      "status": "supported",
+      "scope": "live + harness",
+      "evidence": "本机 cordis_inspect 的 host Tool.listTools 看到全部 18 个 task_*/memory_* 工具；harness 注册 18 个同名工具"
+    },
+    {
+      "id": "dispatch.request-shape",
+      "capability": "派发请求可构造（cwd / preset / delay）",
+      "status": "supported",
+      "scope": "harness",
+      "evidence": "test/s0-harness.test.mjs：可控 Schedule 捕获 timing.kind=after、target.create.cwd、agentPreset"
+    },
+    {
+      "id": "dispatch.working-directory-effective",
+      "capability": "真实宿主的 cwd 生效",
+      "status": "unverified",
+      "scope": "live",
+      "evidence": "只验证了请求里带了 target.create.cwd；没有在真实 dsh-schedule 上确认目标会话真的用了该目录"
+    },
+    {
+      "id": "delivery.receipt",
+      "capability": "投递回执",
+      "status": "unverified",
+      "scope": "live",
+      "evidence": "dshIm.send 返回 {sent:true} 只当作接口接受；没有微信送达回执。harness 只证明 stub 传递"
+    },
+    {
+      "id": "approval.forward",
+      "capability": "审批信号（插件侧）",
+      "status": "supported",
+      "scope": "harness",
+      "evidence": "test/s0-harness.test.mjs：按 schedule 回执会话归属接住审批，task_decide 只能回填一次；重启后旧审批 rejected"
+    },
+    {
+      "id": "approval.live-interop",
+      "capability": "真实宿主审批互操作",
+      "status": "unverified",
+      "scope": "live",
+      "evidence": "没有在真实任务会话触发过宿主 approval/request；只在 harness 上走了同一段处理函数"
+    },
+    {
+      "id": "session.ownership-trusted",
+      "capability": "可信会话归属",
+      "status": "unavailable",
+      "scope": "live",
+      "evidence": "没有宿主签发的 session→task 绑定；当前靠会话标题 T-xxxx、提示词文本和 schedule.view 回执推断，不能当授权证明"
+    },
+    {
+      "id": "stop.signal",
+      "capability": "停止信号",
+      "status": "unavailable",
+      "scope": "live",
+      "evidence": "task_cancel 只改 SQLite 状态，没有调用 schedule / agent 取消，也没有停止回执；运行中的工人不会被停"
+    },
+    {
+      "id": "degrade.no-schedule",
+      "capability": "缺 schedule 的降级",
+      "status": "supported",
+      "scope": "harness",
+      "evidence": "无 schedule 时建单成功但写 dispatch-skipped，dispatch_id 为 null，不谎报已派发"
+    },
+    {
+      "id": "degrade.no-target",
+      "capability": "缺 botId / targetId 的降级",
+      "status": "supported",
+      "scope": "harness",
+      "evidence": "发通知返回 not-configured，不调用 dshIm.send，不静默切换其它收件人"
+    }
+  ],
+  "notes": [
+    "运行本投影不会调用 wechat_test_notify，也不会向真实 dshIm / 微信发送。",
+    "数值来自本机文件与 createPluginHarness 内存 stub；真实宿主回执与微信送达仍需单独合同验证。"
+  ],
+  "statusCounts": {
+    "supported": 5,
+    "unverified": 3,
+    "unavailable": 2
+  }
+}

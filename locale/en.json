@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "title": "WeChat task inbox",
+    "description": "Treats WeChat as a task inbox: inbound messages become tasks stored in local SQLite, and finished or failed tasks are pushed back through IM proactive delivery."
+  },
+  "task": {
+    "create": "Create task",
+    "list": "List tasks",
+    "claim": "Claim task",
+    "finish": "Finish task",
+    "fail": "Fail task",
+    "cancel": "Cancel task"
+  }
+}
