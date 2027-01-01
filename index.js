@@ -591,6 +591,10 @@ function normalizeModelPolicy(raw) {
 
 const VERIFICATION_STATUSES = new Set(['passed', 'failed', 'partial', 'unverified'])
 
+/** 默认分类路由：开发类合并成完成摘要；调研/确认/命令等完成后即时汇报（硬信号优先）。 */
+const DEFAULT_BATCH_TASK_KINDS = new Set(['code', 'test', 'refactor', 'design', 'git', 'update', 'release', 'dev', 'development'])
+const DEFAULT_IMMEDIATE_TASK_KINDS = new Set(['research', 'analysis', 'command', 'confirm', 'confirmation', 'check', 'verify', 'review', 'ops'])
+
 /** S4：规整 task_finish 的验证证据；未提供时返回 null（旧任务保持兼容）。 */
 function normalizeVerificationArgs(args = {}) {
   if (args.verificationStatus === undefined && args.verificationSummary === undefined
@@ -1079,7 +1083,7 @@ export function apply(ctx, config = {}) {
       '   判断原则：生产发布/上线/主分支合并、资金/客户/数据/安全影响、需要用户决定或结果不确定 → now；',
       '   用户正在等的普通结果 → soon；确定的例行成功 → digest；无变化、纯查询、用户不需要知道 → silent。',
       '   不要为讨好用户把例行任务标 now，也不要把失败、风险或需要用户决定的事藏进摘要或 silent。',
-      '   有任务分类的完成任务默认要给出「完成摘要」：suggestedLevel 用 digest（或更重要），不要用 silent 省略汇报；只有任务明确要求不汇报/只归档，或已生效的记忆、专注模式，系统才允许静默。',
+      '   有任务分类的完成任务默认要给出完成摘要：开发类用 digest 合并汇报，调研/确认/命令类由系统默认即时汇报；不要用 silent 省略汇报，除非任务明确要求不汇报/只归档，或已生效的记忆、专注模式。',
       '   - S4 验证证据（实际做过才填）：verificationStatus=passed/failed/partial/unverified；verificationSummary；verificationChecks=[{name,status,command,exitCode,passed,failed,skipped,durationMs,note}]；verificationUncovered；baselineFailure。环境缺失/只跑了一部分就如实传 partial/unverified，不能把部分验证写成 passed；failed 会被拒并保持 running。',
       '4. 执行失败调用 task_fail：id 用任务编号，claimToken 用刚才 claim 的返回值，error 写清失败原因。',
       '',
@@ -4077,11 +4081,29 @@ function captureFeedbackCandidate(session, event) {
         config: { defaultSuccessLevel: config.defaultSuccessLevel },
       })
       decision = { ...decision, baselineLevel: decision.level }
+      const taskKind = typeof row.kind === 'string' ? row.kind.trim().toLowerCase() : ''
+      const explicitQuietRequest = /(?:不用|不要|别|无需|不必|不需要).{0,4}(?:告诉|通知|汇报|推送|发|打扰)|只归档|直接归档|归档即可|不推送/.test(
+        `${row.title ?? ''}\n${row.body ?? ''}`,
+      )
+      const hasHardSignals = decision.factors.needsAction === true || decision.factors.impact !== 'none'
+        || decision.factors.uncertain === true || decision.factors.attentionInSummary === true
+      // 初始化默认：开发类多个任务合并成功摘要队列；硬信号/用户等待/明确要求静默除外。
+      if (DEFAULT_BATCH_TASK_KINDS.has(taskKind) && !hasHardSignals && decision.factors.userWaiting !== true
+        && !explicitQuietRequest && decision.level !== 'digest') {
+        decision = {
+          ...decision, level: 'digest',
+          reason: `${decision.reason}；任务分类 ${taskKind} 属于开发类，默认合并为完成摘要`,
+          reasonCodes: [...(decision.reasonCodes ?? []), 'kind-default:batch'],
+        }
+      }
       // S3：命中的已确认注意力规则只能把非硬性例行结果降档，不能覆盖 now / 用户正在等待 / 执行者明确建议 soon。
-      const routineRule = decision.level !== 'now' && decision.factors.userWaiting !== true
+      const routineRuleRaw = decision.level !== 'now' && decision.factors.userWaiting !== true
         && decision.factors.suggestedLevel !== 'soon'
         ? taskRoutineSuccessRule(row)
         : null
+      // 调研/确认/命令的初始化默认是即时；旧的 global「摘要」种子不阻止该默认，项目级记忆仍可覆盖。
+      const routineRule = DEFAULT_IMMEDIATE_TASK_KINDS.has(taskKind) && routineRuleRaw?.scope === 'global'
+        && routineRuleRaw.level === 'digest' ? null : routineRuleRaw
       if (routineRule) {
         const nextLevel = routineRule.level === 'silent' && decision.level === 'digest' ? 'silent' : decision.level
         decision = {
@@ -4100,12 +4122,18 @@ function captureFeedbackCandidate(session, event) {
           reasonCodes: [...(decision.reasonCodes ?? []), 'focus_mode', `focus:${focusWindow.id}`],
         }
       }
+      // 初始化默认：调研/确认/命令等完成后直接即时汇报；硬信号、用户等待、明确要求静默、项目级记忆/专注除外。
+      if (DEFAULT_IMMEDIATE_TASK_KINDS.has(taskKind) && !hasHardSignals && decision.factors.userWaiting !== true
+        && !explicitQuietRequest && !routineRule && !focusWindow && decision.level !== 'now') {
+        decision = {
+          ...decision, level: 'now',
+          reason: `${decision.reason}；任务分类 ${taskKind}（调研/确认/命令等）完成后默认即时汇报`,
+          reasonCodes: [...(decision.reasonCodes ?? []), 'kind-default:immediate'],
+        }
+      }
       // S3/S4 默认初始化：有分类的任务完成后至少要给出「完成摘要」；只有任务明确要求不汇报、已生效记忆或临时专注才可静默。
       // 无分类的历史/普通任务沿用旧策略，避免影响旧行为与测试。
       const classifiedTask = typeof row.kind === 'string' && row.kind.trim() !== ''
-      const explicitQuietRequest = /(?:不用|不要|别|无需|不必|不需要).{0,4}(?:告诉|通知|汇报|推送|发|打扰)|只归档|直接归档|归档即可|不推送/.test(
-        `${row.title ?? ''}\n${row.body ?? ''}`,
-      )
       const silenceAllowed = routineRule?.level === 'silent' || !!focusWindow || explicitQuietRequest
       if (classifiedTask && decision.level === 'silent' && decision.factors.suggestedLevel === 'silent' && !silenceAllowed) {
         decision = {

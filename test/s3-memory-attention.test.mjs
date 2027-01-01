@@ -207,7 +207,7 @@ test('S3 记忆界面接口：四类视图可读、证据可展开、POST revoke
   }
 })
 
-test('默认初始化：有分类的完成任务即使工人建议 silent 也至少给完成摘要；任务明确说不用告诉我才静默', async () => {
+test('默认分类汇报：开发任务合并摘要；调研/确认/命令完成后即时；任务明确说不用告诉我才静默', async () => {
   const h = createPluginHarness({ ...baseConfig })
   try {
     const codeTask = createClaim(h, '改一个按钮文案', '只改按钮文字，完成后说一下', { kind: 'code' })
@@ -217,8 +217,17 @@ test('默认初始化：有分类的完成任务即使工人建议 silent 也至
     })
     let decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', codeTask.numeric)[0]
     assert.equal(decision.level, 'digest', '有分类的开发任务默认给完成摘要')
-    assert.match(decision.reason_codes, /default-completion-report/)
-    assert.match(decision.reason, /默认初始化规则/)
+    assert.match(decision.reason_codes, /kind-default:batch/)
+    assert.match(decision.reason, /默认合并为完成摘要/)
+
+    const researchNormal = createClaim(h, '调研旧接口的返回规则', '只读核对接口并给出结论', { kind: 'research' })
+    await h.tools.get('task_finish').execute({
+      id: researchNormal.id, claimToken: researchNormal.token, resultSummary: '接口规则已核对清楚',
+      suggestedLevel: 'silent', needsAction: false, impact: 'none', uncertain: false, userWaiting: false, why: '例行成功',
+    })
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', researchNormal.numeric)[0]
+    assert.equal(decision.level, 'now', '调研任务完成后默认即时汇报')
+    assert.match(decision.reason_codes, /kind-default:immediate/)
 
     const researchTask = createClaim(h, '只读核对一个旧接口', '只读检查，无变化就不用告诉我', { kind: 'research' })
     await h.tools.get('task_finish').execute({

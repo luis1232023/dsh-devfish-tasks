@@ -61,9 +61,10 @@
 
 ## 2027-01-01 补充：初始化默认完成汇报
 
-- 有分类（`task.kind` 非空）的任务完成时，即使工人建议 `silent`，默认也至少给 **digest 完成摘要**；
-  决策 reason_codes 记 `default-completion-report`。
-- 只有三种情况可以静默：任务标题/正文明确说「不用告诉我 / 只归档 / 不推送」；命中已确认记忆规则（silent）；处于临时专注模式。
+- **开发类**（code/test/refactor/design/git/update/release/dev/development）默认合并成 **digest 完成摘要**（多个任务按摘要批次一起汇报）；即使工人建议 now/silent，也回到 digest，除非有硬信号/用户等待/明确要求静默。
+- **调研/确认/命令类**（research/analysis/command/confirm/confirmation/check/verify/review/ops）完成后默认 **now 即时汇报**；旧 global「摘要」种子不阻止该默认，项目级记忆/专注/明确要求静默除外。
+- 硬信号（needsAction/impact/uncertain/attentionInSummary）始终优先 → now；用户正在等待 → soon。
+- 其他有分类任务：工人建议 silent 时默认升为 digest；任务标题/正文明确「不用告诉我 / 只归档 / 不推送」、已确认记忆（silent）、临时专注模式可静默。
 - 无分类任务沿用旧策略（兼容旧任务与旧测试）。
-- worker prompt 增加要求：有分类完成任务用 digest 或更重要，不要用 silent 省略汇报。
-- 测试 `test/s3-memory-attention.test.mjs` 覆盖：kind=code + silent 建议 → digest；正文「不用告诉我」→ silent。
+- worker prompt 增加要求：有分类的完成任务默认给完成摘要，不要用 silent 省略汇报。
+- 测试 `test/s3-memory-attention.test.mjs` 覆盖：kind=code + silent 建议 → digest（kind-default:batch）；kind=research + silent 建议 → now（kind-default:immediate）；正文「不用告诉我」→ silent。
