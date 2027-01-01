@@ -1,0 +1,138 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { DatabaseSync } from 'node:sqlite'
+import { claimTokenOf, createPluginHarness } from './support/plugin-harness.mjs'
+
+const baseConfig = {
+  routingPrompt: false, dispatch: false, stuckWatchdog: false, notifyRetry: false,
+  digestSweepSeconds: 86400, soonSweepSeconds: 86400, digestNotifications: true,
+}
+
+function readRows(dbPath, sql, ...params) {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try { return db.prepare(sql).all(...params) } finally { db.close() }
+}
+function writeDb(dbPath, sql, ...params) {
+  const db = new DatabaseSync(dbPath)
+  try { db.prepare(sql).run(...params) } finally { db.close() }
+}
+function callRoute(h, method, path, payload) {
+  const route = h.webRoutes.get(path.split('?')[0])
+  assert.ok(route)
+  return new Promise((resolve, reject) => {
+    const req = new EventEmitter(); req.method = method; req.url = path; req.destroy = () => {}
+    const res = {
+      status: 0,
+      writeHead(status) { this.status = status },
+      end(text) { try { resolve({ status: this.status, body: JSON.parse(text) }) } catch (e) { reject(e) } },
+    }
+    try { route.handler(req, res) } catch (e) { reject(e); return }
+    if (method === 'POST') queueMicrotask(() => { req.emit('data', Buffer.from(JSON.stringify(payload ?? {}))); req.emit('end') })
+  })
+}
+function createClaim(h, title, body) {
+  const created = h.tools.get('task_create').execute({ title, body })
+  const id = /T-\d+/.exec(created)[0]
+  const numeric = Number(id.slice(2))
+  const claimed = h.tools.get('task_claim').execute({ workerId: `worker-${numeric}`, id })
+  return { id, numeric, token: claimTokenOf(claimed) }
+}
+function attachProject(h, taskId, repoPath, repoId) {
+  writeDb(h.dbPath,
+    `INSERT INTO assistant_task_control (task_id, revision, epoch, phase, repo_id, repo_path, updated_at)
+     VALUES (?, 1, 0, 'pending', ?, ?, ?)
+     ON CONFLICT(task_id) DO UPDATE SET repo_id = excluded.repo_id, repo_path = excluded.repo_path`,
+    taskId, repoId, repoPath, new Date().toISOString())
+}
+function finishRoutine(h, task, extra = {}) {
+  return h.tools.get('task_finish').execute({
+    id: task.id, claimToken: task.token, resultSummary: '已调整按钮文案并核对通过', suggestedLevel: 'digest',
+    needsAction: false, impact: 'none', uncertain: false, userWaiting: false, why: '例行成功', ...extra,
+  })
+}
+
+test('S3 记忆规则实测：项目 A 的已确认「例行成功只归档」让 A 静默；B 仍按默认；硬信号不被覆盖；撤销后恢复', async () => {
+  const h = createPluginHarness({ ...baseConfig })
+  try {
+    const remembered = h.tools.get('memory_remember').execute({
+      key: 'notification.routine_success', type: 'preference', scope: 'project:demo-a', confidence: 'confirmed',
+      content: 'demo-a 项目的例行成功只归档，不推送微信。', quote: 'A 项目以后例行成功别发', sourceRef: 'S3-test-1',
+    })
+    const ruleId = Number(/#(\d+)/.exec(remembered)[1])
+
+    const taskA = createClaim(h, '调整 A 项目按钮文案', '只改按钮文案')
+    attachProject(h, taskA.numeric, 'C:/work/demo-a', 'repo-demo-a')
+    await finishRoutine(h, taskA)
+    let decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskA.numeric)[0]
+    assert.equal(decision.level, 'silent')
+    assert.equal(decision.memory_rule_id, ruleId)
+    assert.equal(decision.memory_revision, ruleId)
+    assert.match(decision.reason, /命中记忆规则/)
+    assert.match(decision.reason_codes, /notification\.routine_success/)
+
+    const taskB = createClaim(h, '调整 B 项目按钮文案', '只改按钮文案')
+    attachProject(h, taskB.numeric, 'C:/work/demo-b', 'repo-demo-b')
+    await finishRoutine(h, taskB)
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskB.numeric)[0]
+    assert.equal(decision.level, 'digest', '项目 B 不被项目 A 的记忆影响')
+    assert.notEqual(decision.memory_rule_id, ruleId)
+
+    const taskHard = createClaim(h, 'A 项目需要用户拍板', '需要用户确认')
+    attachProject(h, taskHard.numeric, 'C:/work/demo-a', 'repo-demo-a')
+    await finishRoutine(h, taskHard, { needsAction: true, why: '需要用户确认方案' })
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskHard.numeric)[0]
+    assert.equal(decision.level, 'now', '硬信号不能被记忆静默')
+
+    const taskWaiting = createClaim(h, 'A 项目用户正在等', '用户正在等这次结果')
+    attachProject(h, taskWaiting.numeric, 'C:/work/demo-a', 'repo-demo-a')
+    await finishRoutine(h, taskWaiting, { userWaiting: true })
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskWaiting.numeric)[0]
+    assert.equal(decision.level, 'soon', '用户正在等待不能被记忆静默')
+
+    const forgotten = h.tools.get('memory_forget').execute({ id: ruleId, reason: '测试撤销' })
+    assert.match(forgotten, /已忘掉/)
+    const taskAfter = createClaim(h, '撤销后调整 A 项目文案', '只改按钮文案')
+    attachProject(h, taskAfter.numeric, 'C:/work/demo-a', 'repo-demo-a')
+    await finishRoutine(h, taskAfter)
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskAfter.numeric)[0]
+    assert.equal(decision.level, 'digest', '撤销后恢复默认摘要')
+    assert.notEqual(decision.memory_rule_id, ruleId)
+  } finally {
+    await h.close()
+  }
+})
+
+test('S3 记忆界面接口：四类视图可读、证据可展开、POST revoke 后进入已撤销', async () => {
+  const h = createPluginHarness({ ...baseConfig }, { webServer: true })
+  try {
+    h.tools.get('memory_remember').execute({
+      key: 'notification.routine_success', type: 'preference', scope: 'project:demo-a', confidence: 'confirmed',
+      content: 'demo-a 项目的例行成功只归档，不推送微信。', quote: 'A 项目以后例行成功别发', sourceRef: 'S3-test-2',
+    })
+    h.tools.get('memory_remember').execute({
+      key: 'user.style', type: 'preference', scope: 'global', confidence: 'hypothesis',
+      content: '用户可能喜欢先看结论。', quote: '先看结论', sourceRef: 'S3-test-2h',
+    })
+    let result = await callRoute(h, 'GET', '/api/wechat-tasks/memory?view=active')
+    assert.equal(result.status, 200)
+    assert.ok(result.body.memories.some((m) => m.scope === 'project:demo-a' && m.evidenceCount >= 1 && m.evidence.length >= 1))
+    assert.equal(result.body.counts.active, result.body.memories.length)
+    assert.ok(result.body.counts.reference >= 1)
+    result = await callRoute(h, 'GET', '/api/wechat-tasks/memory?view=reference')
+    assert.ok(result.body.memories.every((m) => m.confidence === 'hypothesis'))
+    assert.ok(result.body.memories.some((m) => m.content.includes('先看结论')))
+    result = await callRoute(h, 'GET', '/api/wechat-tasks/memory?view=pending')
+    assert.equal(result.status, 200)
+    assert.ok(Array.isArray(result.body.candidates))
+    const activeRule = (await callRoute(h, 'GET', '/api/wechat-tasks/memory?view=active')).body.memories
+      .find((m) => m.scope === 'project:demo-a')
+    result = await callRoute(h, 'POST', '/api/wechat-tasks/memory', { action: 'revoke', id: activeRule.id })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    result = await callRoute(h, 'GET', '/api/wechat-tasks/memory?view=revoked')
+    assert.ok(result.body.memories.some((m) => m.id === activeRule.id && m.status === 'deprecated'))
+    assert.ok(result.body.counts.revoked >= 1)
+  } finally {
+    await h.close()
+  }
+})

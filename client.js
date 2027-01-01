@@ -468,6 +468,10 @@ window.__ModuleLoader__.load({
             h('span', { key: 'k8', style: s.k }, '通知'),
             h('span', { key: 'v8', style: s.v }, deliveryLabel ?? '—'),
 
+            task.notificationDecision ? h('span', { key: 'kn', style: s.k }, '通知原因') : null,
+            task.notificationDecision ? h('span', { key: 'vn', style: s.v },
+              `${task.notificationDecision.level}：${task.notificationDecision.reason ?? ''}`) : null,
+
             task.model ? h('span', { key: 'km', style: s.k }, '模型') : null,
             task.model ? h('span', { key: 'vm', style: s.v },
               `${task.model.provider}/${task.model.model}${task.model.reasoningEffort ? ` · ${task.model.reasoningEffort}` : ''}`
@@ -771,6 +775,114 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    function MemoryPanel({ onBack }) {
+      const fieldHelpStyle = { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary, #81858c)', lineHeight: 1.4 }
+      const views = [
+        { key: 'active', label: '已生效' }, { key: 'reference', label: '仅供参考' },
+        { key: 'pending', label: '待确认' }, { key: 'revoked', label: '已撤销' },
+      ]
+      const [view, setView] = React.useState('active')
+      const [loading, setLoading] = React.useState(true)
+      const [error, setError] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      const [data, setData] = React.useState({ memories: [], candidates: [], counts: null })
+
+      const loadMemory = React.useCallback(async (nextView) => {
+        setLoading(true); setError(null)
+        try {
+          const response = await fetch(`/api/wechat-tasks/memory?view=${nextView}`, { cache: 'no-store' })
+          const body = await response.json()
+          if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`)
+          setData({ memories: body.memories ?? [], candidates: body.candidates ?? [], counts: body.counts ?? null })
+        } catch (e) {
+          setError(String((e && e.message) || e))
+        } finally {
+          setLoading(false)
+        }
+      }, [])
+      React.useEffect(() => { void loadMemory(view) }, [view, loadMemory])
+
+      const revoke = async (id) => {
+        setNotice(null); setError(null)
+        try {
+          const response = await fetch('/api/wechat-tasks/memory', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'revoke', id }),
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok || body.ok !== true) throw new Error(body.error || `HTTP ${response.status}`)
+          setNotice(`已撤销记忆 #${id}。后续通知按默认策略；已归档的历史不会补发。`)
+          await loadMemory(view)
+        } catch (e) {
+          setError(String((e && e.message) || e))
+        }
+      }
+
+      const counts = data.counts || {}
+      return h('div', { style: s.page }, [
+        h('div', { key: 'head', style: s.head }, [
+          h('div', { key: 'row', style: { ...s.headRow, alignItems: 'center' } }, [
+            h('button', { key: 'back', type: 'button', style: s.back, onClick: onBack }, '← 返回任务台'),
+          ]),
+          h('h2', { key: 'title', style: s.title }, '记忆与注意力'),
+          h('div', { key: 'hint', style: s.hint }, '记忆只影响通知方式，不会改变任务结果或授权。已生效的规则才会改变通知；仅供参考的推断不会生效。'),
+        ]),
+        notice ? h('div', { key: 'notice', style: s.notice }, notice) : null,
+        error ? h('div', { key: 'error', style: s.notice }, `操作失败：${error}`) : null,
+        h('div', { key: 'views', style: { display: 'flex', gap: '6px', flexWrap: 'wrap', padding: '0 16px 10px' } },
+          views.map((item) => h('button', {
+            key: item.key, type: 'button',
+            style: {
+              ...s.btn, padding: '5px 9px', fontSize: '12px',
+              ...(view === item.key ? { ...s.btnPrimary } : null),
+            },
+            onClick: () => setView(item.key),
+          }, `${item.label}${counts[item.key] !== undefined ? ` ${counts[item.key]}` : ''}`))),
+        loading
+          ? h('div', { key: 'loading', style: s.empty }, '读取记忆中…')
+          : view === 'pending'
+            ? h('div', { key: 'pending', style: s.body }, data.candidates.length === 0
+              ? h('div', { style: s.empty }, '没有待确认的记忆候选。')
+              : data.candidates.map((candidate) => h('div', {
+                key: `candidate-${candidate.id}`,
+                style: { border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '10px', padding: '10px', marginBottom: '8px' },
+              }, [
+                h('div', { key: 'meta', style: { display: 'flex', gap: '6px', alignItems: 'center' } }, [
+                  h('span', { key: 'id', style: s.id }, `候选 #${candidate.id}`),
+                  h('span', { key: 'time', style: s.time }, timeOf(candidate.at)),
+                ]),
+                h('div', { key: 'text', style: { marginTop: '5px' } }, candidate.text),
+                h('div', { key: 'hint', style: { ...fieldHelpStyle, marginTop: '5px' } }, '只是候选，尚未生效。由夜间记忆整理决定是否记成偏好。'),
+              ])))
+            : h('div', { key: 'memories', style: s.body }, data.memories.length === 0
+              ? h('div', { style: s.empty }, view === 'active' ? '还没有已生效的记忆。' : '这个分类下没有内容。')
+              : data.memories.map((row) => h('div', {
+                key: `memory-${row.id}`,
+                style: { border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '10px', padding: '10px', marginBottom: '8px' },
+              }, [
+                h('div', { key: 'meta', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, [
+                  h('span', { key: 'id', style: s.id }, `#${row.id}`),
+                  h('span', { key: 'scope', style: s.chip }, row.scope),
+                  h('span', { key: 'type', style: s.chip },
+                    view === 'revoked' ? (row.status === 'superseded' ? '已被新说法替代' : '已撤销')
+                      : row.confidence === 'habit' ? '稳定习惯' : row.confidence === 'confirmed' ? '已确认' : '仅供参考'),
+                ]),
+                h('div', { key: 'content', style: { fontWeight: 600, marginTop: '6px' } }, row.content),
+                h('div', { key: 'details', style: { ...fieldHelpStyle, marginTop: '5px' } },
+                  `${row.type} · 证据 ${row.evidenceCount} 条 · 更新 ${timeOf(row.updatedAt)}`),
+                row.evidence && row.evidence.length > 0 ? h('details', { key: 'why', style: { marginTop: '6px' } }, [
+                  h('summary', { key: 'sum', style: { cursor: 'pointer', fontSize: '12px', color: 'var(--dsw-alias-label-secondary, #5c6576)' } }, '为什么记得（查看证据）'),
+                  ...row.evidence.slice(0, 3).map((evidence) => h('div', {
+                    key: `ev-${evidence.id}`, style: { ...fieldHelpStyle, marginTop: '5px', paddingLeft: '8px', borderLeft: '2px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))' },
+                  }, `「${evidence.quote || '（无原话）'}」${evidence.source_type ? ` · ${evidence.source_type}` : ''}`)),
+                ]) : null,
+                view === 'active' ? h('div', { key: 'actions', style: { marginTop: '8px' } }, [
+                  h('button', { key: 'revoke', type: 'button', style: { ...s.btn, padding: '4px 9px', fontSize: '12px' }, onClick: () => { void revoke(row.id) } }, '撤销这条记忆'),
+                ]) : null,
+              ]))),
+      ])
+    }
+
     function TasksPanel({ openSession }) {
       const { tasks, counts, error, loading, refresh } = useTasks()
       const action = useAction(refresh)
@@ -779,11 +891,15 @@ window.__ModuleLoader__.load({
       const [query, setQuery] = React.useState('')
       const [showAllDone, setShowAllDone] = React.useState(false)
       const [showModelPolicy, setShowModelPolicy] = React.useState(false)
+      const [showMemory, setShowMemory] = React.useState(false)
 
       const selected = selectedId ? tasks.find((t) => t.id === selectedId) ?? null : null
 
       if (showModelPolicy) {
         return h(ModelPolicyPanel, { key: 'model-policy', onBack: () => setShowModelPolicy(false) })
+      }
+      if (showMemory) {
+        return h(MemoryPanel, { key: 'memory-panel', onBack: () => setShowMemory(false) })
       }
 
       if (selected) {
@@ -823,11 +939,18 @@ window.__ModuleLoader__.load({
         h('div', { key: 'head', style: s.head }, [
           h('div', { key: 'row', style: s.headRow }, [
             h('h2', { key: 'title', style: s.title }, 'DevFish 任务台'),
-            h('button', {
-              key: 'model-policy', type: 'button',
-              style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },
-              onClick: () => setShowModelPolicy(true),
-            }, '模型策略'),
+            h('div', { key: 'header-actions', style: { display: 'flex', gap: '6px', alignItems: 'center' } }, [
+              h('button', {
+                key: 'memory-button', type: 'button',
+                style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },
+                onClick: () => setShowMemory(true),
+              }, '记忆与注意力'),
+              h('button', {
+                key: 'model-policy', type: 'button',
+                style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },
+                onClick: () => setShowModelPolicy(true),
+              }, '模型策略'),
+            ]),
           ]),
           h('div', {
             key: 'tabsRow',

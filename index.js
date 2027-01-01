@@ -759,6 +759,15 @@ export function apply(ctx, config = {}) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_memory_evidence_key ON memory_evidence(memory_id, evidence_key)')
   db.exec(`UPDATE memory_evidence SET evidence_key = 'ref:' || source_ref
            WHERE evidence_key IS NULL AND source_ref IS NOT NULL AND source_ref <> ''`)
+  // S3：通知决策记录命中的记忆规则与可回放原因（旧库幂等补列）。
+  const decisionColumnsS3 = db.prepare('PRAGMA table_info(notification_decisions)').all().map((column) => column.name)
+  for (const [name, definition] of [
+    ['memory_rule_id', 'INTEGER'],
+    ['memory_revision', 'INTEGER'],
+    ['reason_codes', 'TEXT'],
+  ]) {
+    if (!decisionColumnsS3.includes(name)) db.exec(`ALTER TABLE notification_decisions ADD COLUMN ${name} ${definition}`)
+  }
 
   ctx.effect(() => () => {
     try {
@@ -773,6 +782,30 @@ export function apply(ctx, config = {}) {
   // ---- 个人助手记忆（v1）：显式反馈立即记 + 核心偏好常驻上下文 + 证据可追溯 ----
   const memoryEnabled = config.memory !== false
   const memory = memoryEnabled ? createMemoryStore(db) : null
+
+  /** 记忆作用域：项目 + 渠道 比 single scope 更具体；无法判定的绝不伪装成 global 以外的范围。 */
+  function taskMemoryScopes(row) {
+    const scopes = []
+    const ctrl = db.prepare('SELECT repo_id, repo_path FROM assistant_task_control WHERE task_id = ?').get(row.id)
+    if (ctrl?.repo_id) scopes.push(`project:${ctrl.repo_id}`)
+    if (typeof ctrl?.repo_path === 'string' && ctrl.repo_path) {
+      const name = basename(ctrl.repo_path)
+      if (name) scopes.push(`project:${name}`, `project:${name.toLowerCase()}`)
+    }
+    if (row.origin_message_id) {
+      const message = db.prepare('SELECT channel FROM messages WHERE id = ?').get(row.origin_message_id)
+      if (message?.channel === 'wechat') scopes.push('channel:weixin')
+      else if (message?.channel) scopes.push(`channel:${message.channel}`)
+    }
+    scopes.push('global')
+    return scopes
+  }
+
+  /** 只有已确认/习惯级记忆会编码为注意力规则；hypothesis 只供参考，不会改变通知。 */
+  function taskRoutineSuccessRule(row) {
+    if (!memory) return null
+    return memory.matchNotificationRule('notification.routine_success', taskMemoryScopes(row))
+  }
   const memoryReflectionEnabled = config.memoryReflection !== false
   const reflectionTimeMatch = typeof config.reflectionTime === 'string'
     ? /^(\d{1,2}):([0-5]\d)(?::([0-5]\d))?$/.exec(config.reflectionTime.trim())
@@ -1882,9 +1915,14 @@ function captureFeedbackCandidate(session, event) {
     }
     const info = db.prepare(
       `INSERT INTO notification_decisions
-        (task_id, decided_at, level, reason, factors_json, worker_hint_json, policy_version, delivery_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`,
-    ).run(taskId, at, decision.level, decision.reason, JSON.stringify(decision.factors), JSON.stringify(hint), decision.policyVersion)
+        (task_id, decided_at, level, reason, factors_json, worker_hint_json, policy_version, delivery_status,
+         memory_rule_id, memory_revision, reason_codes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+    ).run(
+      taskId, at, decision.level, decision.reason, JSON.stringify(decision.factors), JSON.stringify(hint),
+      decision.policyVersion, decision.matchedRuleId ?? null, decision.memoryRevision ?? null,
+      JSON.stringify(decision.reasonCodes ?? []),
+    )
     return Number(info.lastInsertRowid)
   }
 
@@ -3787,6 +3825,20 @@ function captureFeedbackCandidate(session, event) {
         args,
         config: { defaultSuccessLevel: config.defaultSuccessLevel },
       })
+      // S3：命中的已确认注意力规则只能把非硬性例行结果降档，不能覆盖 now / 用户正在等待 / 执行者明确建议 soon。
+      const routineRule = decision.level !== 'now' && decision.factors.userWaiting !== true
+        && decision.factors.suggestedLevel !== 'soon'
+        ? taskRoutineSuccessRule(row)
+        : null
+      if (routineRule) {
+        const nextLevel = routineRule.level === 'silent' && decision.level === 'digest' ? 'silent' : decision.level
+        decision = {
+          ...decision, level: nextLevel,
+          reason: `${decision.reason}；命中记忆规则 #${routineRule.memoryId}（${routineRule.scope}）：例行成功通知偏好`,
+          matchedRuleId: routineRule.memoryId, memoryRevision: routineRule.revision,
+          reasonCodes: [...(decision.reasonCodes ?? []), routineRule.key, `scope:${routineRule.scope}`],
+        }
+      }
       // digestNotifications=false 是旧版兼容开关：所有摘要档降级为即时推送（除非明确 silent）。
       let legacyImmediate = false
       if (!digestEnabled && decision.level === 'digest') {
@@ -3953,7 +4005,8 @@ function captureFeedbackCandidate(session, event) {
       name: 'memory_remember',
       description:
         '记住用户明确的协作偏好、习惯或纠正（例如“这种以后别推”“生产发布完成立刻告诉我”“摘要就行”）。'
-        + '只在用户明确表达时调用；content 写成今后可执行的规则，quote 保留用户原话。不要记录密码、token 或客户隐私。',
+        + '只在用户明确表达时调用；content 写成今后可执行的规则，quote 保留用户原话。不要记录密码、token 或客户隐私。'
+        + '项目级“以后这个项目例行成功别发”用 key=notification.routine_success、scope=project:<项目名>、confidence=confirmed，content 写明只归档/不推送微信。',
       parameters: {
         content: { type: 'string', required: true, description: '要记住的规则或事实，简洁、可执行、用第三人称描述用户偏好' },
         type: { type: 'string', description: 'preference（偏好，默认）/ fact / episode / procedure' },
@@ -4125,7 +4178,8 @@ function captureFeedbackCandidate(session, event) {
           if (rows.length > 0) {
             const placeholders = rows.map(() => '?').join(',')
             const decisions = db.prepare(
-              `SELECT d.task_id, d.delivery_status, d.decided_at
+              `SELECT d.task_id, d.delivery_status, d.decided_at, d.id, d.level, d.reason,
+                      d.memory_rule_id, d.memory_revision, d.reason_codes
                  FROM notification_decisions d
                  JOIN (
                    SELECT task_id, MAX(id) AS id FROM notification_decisions
@@ -4212,6 +4266,12 @@ function captureFeedbackCandidate(session, event) {
                 deliveryState,
                 deliveryLabel: deliveryState ? (DELIVERY_LABELS[deliveryState] ?? deliveryState) : null,
                 deliveryAt: lastDelivery?.decided_at ?? null,
+                notificationDecision: lastDelivery ? {
+                  id: lastDelivery.id, level: lastDelivery.level, reason: lastDelivery.reason,
+                  memoryRuleId: lastDelivery.memory_rule_id ?? null,
+                  memoryRevision: lastDelivery.memory_revision ?? null,
+                  reasonCodes: (() => { try { return JSON.parse(lastDelivery.reason_codes ?? '[]') } catch { return [] } })(),
+                } : null,
                 availableActions: availableActionsOf(row),
                 pendingApprovalCode: approvalByTask.get(row.id) ?? null,
                 pendingInputCount: pendingInputByTask.get(row.id) ?? 0,
@@ -4368,21 +4428,73 @@ function captureFeedbackCandidate(session, event) {
       kind: 'exact',
       path: '/api/wechat-tasks/memory',
       handler(req, res) {
+        if (req.method === 'POST') {
+          let raw = ''
+          req.on('data', (chunk) => {
+            raw += chunk
+            if (raw.length > 16384) req.destroy()
+          })
+          req.on('end', () => {
+            try {
+              const payload = JSON.parse(raw || '{}')
+              if (payload.action !== 'revoke') throw new Error('不支持的记忆操作')
+              if (!memory) throw new Error('记忆功能已关闭')
+              const removed = memory.forget({
+                id: payload.id ?? null, key: payload.key ?? null, scope: payload.scope ?? null,
+                type: payload.type ?? null, reason: payload.reason ?? '用户在任务台界面撤销',
+              })
+              if (!removed) return reply(res, 404, { ok: false, error: '没有找到生效中的这条记忆' })
+              if (removed.ambiguous) return reply(res, 409, { ok: false, error: '同一 key 在多个作用域生效，请点具体条目的撤销。' })
+              reply(res, 200, { ok: true, id: removed.id })
+            } catch (error) {
+              reply(res, 400, { ok: false, error: String(error?.message ?? error) })
+            }
+          })
+          return
+        }
         try {
-          const rows = memory ? memory.search({ query: '', limit: 50 }) : []
+          const url = new URL(req.url, 'http://127.0.0.1')
+          const view = url.searchParams.get('view') || 'active'
+          let rows = []
+          if (memory && view === 'pending') {
+            rows = db.prepare(
+              "SELECT id, at, session_id, text, status, processed_at FROM feedback_candidates WHERE status = 'new' ORDER BY id DESC LIMIT 80",
+            ).all()
+            reply(res, 200, {
+              view,
+              candidates: rows.map((row) => ({
+                id: row.id, at: row.at, sessionId: row.session_id, text: row.text,
+                status: row.status, processedAt: row.processed_at,
+              })),
+              memories: [],
+            })
+            return
+          }
+          if (memory) {
+            let where = "m.status = 'active' AND m.confidence IN ('confirmed', 'habit')"
+            if (view === 'reference') where = "m.status = 'active' AND m.confidence = 'hypothesis'"
+            if (view === 'revoked') where = "m.status IN ('deprecated', 'superseded')"
+            rows = db.prepare(
+              `SELECT m.*, (SELECT COUNT(*) FROM memory_evidence e WHERE e.memory_id = m.id) AS evidence_count
+                 FROM memory_items m WHERE m.owner_id = 'local' AND ${where}
+                ORDER BY m.updated_at DESC, m.id DESC LIMIT 100`,
+            ).all()
+          }
+          const mapped = rows.map((row) => ({
+            id: row.id, key: row.key, type: row.type, scope: row.scope, content: row.content,
+            confidence: row.confidence, status: row.status,
+            evidenceCount: row.evidence_count ?? 0,
+            evidence: memory ? memory.evidenceFor(row.id) : [],
+            createdAt: row.created_at, updatedAt: row.updated_at,
+          }))
           reply(res, 200, {
-            memories: rows.map((row) => ({
-              id: row.id,
-              key: row.key,
-              type: row.type,
-              scope: row.scope,
-              content: row.content,
-              confidence: row.confidence,
-              status: row.status,
-              evidenceCount: row.evidence_count ?? 0,
-              createdAt: row.created_at,
-              updatedAt: row.updated_at,
-            })),
+            view, memories: mapped,
+            counts: {
+              active: db.prepare("SELECT COUNT(*) c FROM memory_items WHERE owner_id='local' AND status='active' AND confidence IN ('confirmed','habit')").get().c,
+              reference: db.prepare("SELECT COUNT(*) c FROM memory_items WHERE owner_id='local' AND status='active' AND confidence='hypothesis'").get().c,
+              pending: db.prepare("SELECT COUNT(*) c FROM feedback_candidates WHERE status='new'").get().c,
+              revoked: db.prepare("SELECT COUNT(*) c FROM memory_items WHERE owner_id='local' AND status IN ('deprecated','superseded')").get().c,
+            },
           })
         } catch (error) {
           reply(res, 500, { error: String(error?.message ?? error) })
