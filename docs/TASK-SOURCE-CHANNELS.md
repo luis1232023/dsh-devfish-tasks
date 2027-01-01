@@ -34,11 +34,15 @@
   `source: {channel, chatType, threadId, senderId, sessionId, replyTargetId, sourceKind, capturedAt}`。
 - 任务详情显示「来源：微信/飞书」。
 
-## 本轮未做（后续）
+## 后续通道计划 CH1–CH4（待做）
 
-- **Outbox/通知还没有按 source 路由**：`deliver` 仍是 profile 的全局 `botId/targetId`，当前微信主力测试可用；飞书任务只存来源，不会自动回飞书。
-- `reply_target_id` 只是预留字段；需后续通过 dsh-im target 注册/映射把来源对话转成稳定 `targetId`，再把 outbox 改成按 source 发送。
+- **CH1 来源 → 主动投递 target 映射**：用 dsh-im 已有 target 列表/注册能力，把来源对话的 `botId + conversationKey/chatId/threadId` 解析成稳定 `botId + targetId`，写入 `assistant_task_sources.reply_target_id`。不要拿平台原生路由冒充 targetId，也不从任务正文接受收件人。
+- **CH2 Outbox 按来源路由**：`deliver` 现在仍只用 profile 全局 `botId + targetId`（当前微信主力测试可用）；要给它和 outbox 行加 route 快照（channel / botId / targetId），发送按来源路由；读不到或未授权时明确 `blocked/unavailable`，**默认不跨通道改投**；补「不同来源不串消息」测试。
+- **CH3 飞书接入**：把 `WECHAT_CHANNEL='weixin'` 的硬编码（routing prompt、记忆候选、候选事件筛选）泛化为「已授权通道会话」；先微信主力，飞书只在明确配置和授权后开启；默认只回原来源通道。
+- **CH4 兼容/安全**：旧微信任务 `source_kind=legacy` 行为不变；多通道 target 映射冲突、过期、机器人被删/改名可解释；跨通道不回放历史、不重复派发、不泄露。
+
 - `fallback_channel` 仍只是承诺记录字段，不参与投递。
+- S5 主动发现仍排在后面，且属于独立插件 `@local/dsh-devfish-discovery`，不在 Tasks 通道计划内。
 
 ## 测试
 
