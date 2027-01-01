@@ -66,6 +66,7 @@ test('S3 记忆规则实测：项目 A 的已确认「例行成功只归档」�
     await finishRoutine(h, taskA)
     let decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskA.numeric)[0]
     assert.equal(decision.level, 'silent')
+    assert.equal(decision.baseline_level, 'digest', '记录降档前的默认档位用于解释')
     assert.equal(decision.memory_rule_id, ruleId)
     assert.equal(decision.memory_revision, ruleId)
     assert.match(decision.reason, /命中记忆规则/)
@@ -98,6 +99,35 @@ test('S3 记忆规则实测：项目 A 的已确认「例行成功只归档」�
     decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskAfter.numeric)[0]
     assert.equal(decision.level, 'digest', '撤销后恢复默认摘要')
     assert.notEqual(decision.memory_rule_id, ruleId)
+  } finally {
+    await h.close()
+  }
+})
+
+test('S3 一键「以后这个项目例行成功只归档」：从任务项目 scope 写已确认记忆，下一次完成即静默', async () => {
+  const h = createPluginHarness({ ...baseConfig }, { webServer: true })
+  try {
+    const task = createClaim(h, '整理 demo-q 项目文案', '只改按钮文案')
+    attachProject(h, task.numeric, 'C:/work/demo-q', 'repo-demo-q')
+    let list = await callRoute(h, 'GET', '/api/wechat-tasks/tasks?limit=20')
+    assert.equal(list.status, 200)
+    assert.equal(list.body.tasks.find((t) => t.id === task.id).projectScope, 'project:demo-q')
+
+    const saved = await callRoute(h, 'POST', '/api/wechat-tasks/memory', {
+      action: 'remember_routine_success', taskId: task.id,
+    })
+    assert.equal(saved.status, 200, JSON.stringify(saved.body))
+    assert.equal(saved.body.scope, 'project:demo-q')
+    assert.equal(saved.body.confidence, 'confirmed')
+    const memory = readRows(h.dbPath, 'SELECT * FROM memory_items WHERE id = ?', saved.body.id)[0]
+    assert.equal(memory.key, 'notification.routine_success')
+    assert.match(memory.content, /只归档/)
+
+    await finishRoutine(h, task)
+    const decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', task.numeric)[0]
+    assert.equal(decision.baseline_level, 'digest')
+    assert.equal(decision.level, 'silent')
+    assert.equal(decision.memory_rule_id, saved.body.id)
   } finally {
     await h.close()
   }

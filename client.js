@@ -421,6 +421,24 @@ window.__ModuleLoader__.load({
       const usageText = usage && usage.events > 0
         ? `合计 ${formatTokens(usage.totalTokens)}（输入 ${formatTokens(usage.inputTokens)} / 输出 ${formatTokens(usage.outputTokens)} / 缓存 ${formatTokens(usage.cacheReadTokens)}，${usage.events} 条）`
         : '暂无数据'
+      const [memoryNotice, setMemoryNotice] = React.useState(null)
+      const [memoryBusy, setMemoryBusy] = React.useState(false)
+      const rememberRoutineSuccess = async () => {
+        setMemoryBusy(true); setMemoryNotice(null)
+        try {
+          const response = await fetch('/api/wechat-tasks/memory', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'remember_routine_success', taskId: task.id }),
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok || body.ok !== true) throw new Error(body.error || `HTTP ${response.status}`)
+          setMemoryNotice(`已记住 #${body.id}：以后 ${body.scope.replace(/^project:/, '')} 的例行成功只归档，不推送微信。`)
+        } catch (e) {
+          setMemoryNotice(`保存失败：${String((e && e.message) || e)}`)
+        } finally {
+          setMemoryBusy(false)
+        }
+      }
 
       return h('div', { style: s.detail }, [
         h('div', { key: 'head', style: s.dHead }, [
@@ -470,7 +488,9 @@ window.__ModuleLoader__.load({
 
             task.notificationDecision ? h('span', { key: 'kn', style: s.k }, '通知原因') : null,
             task.notificationDecision ? h('span', { key: 'vn', style: s.v },
-              `${task.notificationDecision.level}：${task.notificationDecision.reason ?? ''}`) : null,
+              `${task.notificationDecision.baselineLevel && task.notificationDecision.baselineLevel !== task.notificationDecision.level
+                ? `${task.notificationDecision.baselineLevel} → ${task.notificationDecision.level}`
+                : task.notificationDecision.level}：${task.notificationDecision.reason ?? ''}`) : null,
 
             task.model ? h('span', { key: 'km', style: s.k }, '模型') : null,
             task.model ? h('span', { key: 'vm', style: s.v },
@@ -494,6 +514,7 @@ window.__ModuleLoader__.load({
         task.sessionId
           ? h('div', { key: 'hint', style: s.hint }, '任务在独立会话里执行，点下面按钮看它的执行过程或直接介入。')
           : null,
+        memoryNotice ? h('div', { key: 'memory-notice', style: s.hint }, memoryNotice) : null,
 
         h('div', { key: 'actions', style: s.actions }, [
           canConfirm ? h('button', {
@@ -525,6 +546,13 @@ window.__ModuleLoader__.load({
             disabled: busyCancel,
             onClick: () => action.run(task.id, 'cancel', onBack),
           }, task.status === 'proposed' ? '丢弃' : (busyCancel ? '取消中…' : '取消任务')) : null,
+          task.status === 'done' && task.projectScope ? h('button', {
+            key: 'remember-routine', type: 'button',
+            style: { ...s.btn, ...(memoryBusy ? s.btnDisabled : null) },
+            disabled: memoryBusy,
+            title: '写入这个项目的已确认记忆：以后例行成功只归档，不推送微信',
+            onClick: () => { void rememberRoutineSuccess() },
+          }, memoryBusy ? '记住中…' : '以后这个项目例行成功只归档') : null,
           h('button', {
             key: 'copy',
             type: 'button',

@@ -54,3 +54,13 @@ S3 目标：**让偏好真正生效**（个人记忆和注意力仍在 `dsh-devf
 ## 说明
 
 - 本轮只做了 S3 第一段可运行闭环；未把 S3 标成完成。
+
+## 继续（2027-01-01）
+
+- 任务详情新增一键按钮「以后这个项目例行成功只归档」：
+  - 只对 `status=done` 且有 `projectScope` 的任务显示；
+  - `POST /api/wechat-tasks/memory {action:'remember_routine_success', taskId}` 写入该项目的 confirmed `notification.routine_success` 记忆（sourceRef 记录任务号）；
+  - `GET /api/wechat-tasks/tasks` 新增 `projectScope`（优先 `project:<repo目录名小写>`，否则 repo_id）。
+- 通知决策新增 `baseline_level`（规则生效前档位）并随 API `notificationDecision.baselineLevel` 返回；
+  详情「通知原因」显示 `digest → silent：…命中记忆规则 #…`，可直接看出被哪条规则降档。
+- 新测试覆盖：一键按钮对应的 API 写入项目规则后，下一次 task_finish 从 baseline digest 降为 silent 并关联 memory_rule_id。

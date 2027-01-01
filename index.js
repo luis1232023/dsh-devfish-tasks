@@ -765,6 +765,7 @@ export function apply(ctx, config = {}) {
     ['memory_rule_id', 'INTEGER'],
     ['memory_revision', 'INTEGER'],
     ['reason_codes', 'TEXT'],
+    ['baseline_level', 'TEXT'],
   ]) {
     if (!decisionColumnsS3.includes(name)) db.exec(`ALTER TABLE notification_decisions ADD COLUMN ${name} ${definition}`)
   }
@@ -805,6 +806,17 @@ export function apply(ctx, config = {}) {
   function taskRoutineSuccessRule(row) {
     if (!memory) return null
     return memory.matchNotificationRule('notification.routine_success', taskMemoryScopes(row))
+  }
+
+  /** 给界面一键「以后这类结果只归档」用的主项目 scope（优先目录名，与用户口语的项目名一致）。 */
+  function projectScopeForTask(row) {
+    const ctrl = db.prepare('SELECT repo_id, repo_path FROM assistant_task_control WHERE task_id = ?').get(row.id)
+    if (typeof ctrl?.repo_path === 'string' && ctrl.repo_path) {
+      const name = basename(ctrl.repo_path)
+      if (name) return `project:${name.toLowerCase()}`
+    }
+    if (ctrl?.repo_id) return `project:${ctrl.repo_id}`
+    return null
   }
   const memoryReflectionEnabled = config.memoryReflection !== false
   const reflectionTimeMatch = typeof config.reflectionTime === 'string'
@@ -1916,12 +1928,12 @@ function captureFeedbackCandidate(session, event) {
     const info = db.prepare(
       `INSERT INTO notification_decisions
         (task_id, decided_at, level, reason, factors_json, worker_hint_json, policy_version, delivery_status,
-         memory_rule_id, memory_revision, reason_codes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+         memory_rule_id, memory_revision, reason_codes, baseline_level)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     ).run(
       taskId, at, decision.level, decision.reason, JSON.stringify(decision.factors), JSON.stringify(hint),
       decision.policyVersion, decision.matchedRuleId ?? null, decision.memoryRevision ?? null,
-      JSON.stringify(decision.reasonCodes ?? []),
+      JSON.stringify(decision.reasonCodes ?? []), decision.baselineLevel ?? null,
     )
     return Number(info.lastInsertRowid)
   }
@@ -3825,6 +3837,7 @@ function captureFeedbackCandidate(session, event) {
         args,
         config: { defaultSuccessLevel: config.defaultSuccessLevel },
       })
+      decision = { ...decision, baselineLevel: decision.level }
       // S3：命中的已确认注意力规则只能把非硬性例行结果降档，不能覆盖 now / 用户正在等待 / 执行者明确建议 soon。
       const routineRule = decision.level !== 'now' && decision.factors.userWaiting !== true
         && decision.factors.suggestedLevel !== 'soon'
@@ -4179,7 +4192,7 @@ function captureFeedbackCandidate(session, event) {
             const placeholders = rows.map(() => '?').join(',')
             const decisions = db.prepare(
               `SELECT d.task_id, d.delivery_status, d.decided_at, d.id, d.level, d.reason,
-                      d.memory_rule_id, d.memory_revision, d.reason_codes
+                      d.memory_rule_id, d.memory_revision, d.reason_codes, d.baseline_level
                  FROM notification_decisions d
                  JOIN (
                    SELECT task_id, MAX(id) AS id FROM notification_decisions
@@ -4195,6 +4208,7 @@ function captureFeedbackCandidate(session, event) {
           const pendingInputByTask = new Map()
           const finalEventByTask = new Map()
           const modelByTask = new Map()
+          const projectScopeByTask = new Map()
           if (taskIdsForStats.length > 0) {
             const statPlaceholders = taskIdsForStats.map(() => '?').join(',')
             for (const usage of db.prepare(
@@ -4220,6 +4234,13 @@ function captureFeedbackCandidate(session, event) {
             for (const model of db.prepare(
               `SELECT * FROM assistant_task_models WHERE task_id IN (${statPlaceholders})`,
             ).all(...taskIdsForStats)) modelByTask.set(model.task_id, model)
+            for (const control of db.prepare(
+              `SELECT task_id, repo_id, repo_path FROM assistant_task_control WHERE task_id IN (${statPlaceholders})`,
+            ).all(...taskIdsForStats)) {
+              const name = typeof control.repo_path === 'string' && control.repo_path ? basename(control.repo_path) : ''
+              if (name) projectScopeByTask.set(control.task_id, `project:${name.toLowerCase()}`)
+              else if (control.repo_id) projectScopeByTask.set(control.task_id, `project:${control.repo_id}`)
+            }
           }
           const counts = Object.fromEntries(
             ['proposed', 'pending', 'running', 'done', 'failed', 'cancelled'].map((key) => [
@@ -4270,6 +4291,7 @@ function captureFeedbackCandidate(session, event) {
                   id: lastDelivery.id, level: lastDelivery.level, reason: lastDelivery.reason,
                   memoryRuleId: lastDelivery.memory_rule_id ?? null,
                   memoryRevision: lastDelivery.memory_revision ?? null,
+                  baselineLevel: lastDelivery.baseline_level ?? null,
                   reasonCodes: (() => { try { return JSON.parse(lastDelivery.reason_codes ?? '[]') } catch { return [] } })(),
                 } : null,
                 availableActions: availableActionsOf(row),
@@ -4280,6 +4302,7 @@ function captureFeedbackCandidate(session, event) {
                   provider: modelRow.provider, model: modelRow.model,
                   reasoningEffort: modelRow.reasoning_effort ?? null, source: modelRow.source,
                 } : null,
+                projectScope: projectScopeByTask.get(row.id) ?? null,
               }
             }),
             counts,
@@ -4437,8 +4460,26 @@ function captureFeedbackCandidate(session, event) {
           req.on('end', () => {
             try {
               const payload = JSON.parse(raw || '{}')
-              if (payload.action !== 'revoke') throw new Error('不支持的记忆操作')
               if (!memory) throw new Error('记忆功能已关闭')
+              if (payload.action === 'remember_routine_success') {
+                const taskId = idOf(payload.taskId)
+                const taskRow = taskId ? selectTask.get(taskId) : null
+                if (!taskRow) throw new Error('任务不存在')
+                const scope = projectScopeForTask(taskRow)
+                if (!scope) throw new Error('这个任务没有关联项目，无法设置项目级规则')
+                const projectName = scope.slice('project:'.length)
+                const saved = memory.remember({
+                  key: 'notification.routine_success', type: 'preference', scope, confidence: 'confirmed',
+                  content: `${projectName} 项目的例行成功只归档，不推送微信。`,
+                  quote: `任务 ${codeOf(taskId)} 页面设置：以后这个项目的例行成功只归档`,
+                  sourceRef: `task:${codeOf(taskId)}:notification`,
+                })
+                return reply(res, 200, {
+                  ok: true, id: saved.id, scope, key: saved.key, confidence: saved.confidence,
+                  outcome: saved.outcome,
+                })
+              }
+              if (payload.action !== 'revoke') throw new Error('不支持的记忆操作')
               const removed = memory.forget({
                 id: payload.id ?? null, key: payload.key ?? null, scope: payload.scope ?? null,
                 type: payload.type ?? null, reason: payload.reason ?? '用户在任务台界面撤销',
