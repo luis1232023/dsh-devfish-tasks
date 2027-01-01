@@ -89,7 +89,7 @@ test('S0 00.2 模拟重启：旧卸载不删临时库，同一库重新加载后
   const clock = createFakeClock({ start: T0 })
   const h = createPluginHarness(clockConfig, { clock })
   try {
-    assert.equal(h.tools.size, 15, 'S2 02.4 新增 task_ack_input/task_pause/task_resume 后 memory:false 基线 15 个工具（默认开启记忆时 21 个）')
+    assert.equal(h.tools.size, 18, 'S4 新增 commitment_create/list/update 后 memory:false 基线 18 个工具（默认开启记忆时 24 个）')
     await claimAndFinishSoon(h)
     await clock.advance(60_000)
     assert.equal(h.sent.length, 0)
@@ -100,7 +100,7 @@ test('S0 00.2 模拟重启：旧卸载不删临时库，同一库重新加载后
     assert.equal(existsSync(h.dbPath), true, '重启不能删掉要重新打开的模拟库')
     const detail = h.tools.get('task_get').execute({ id: 'T-0001' })
     assert.match(detail, /\[done\]/, '重启后同一库里的任务还在')
-    assert.equal(h.tools.size, 15)
+    assert.equal(h.tools.size, 18)
     assert.equal(h.sent.length, 0)
 
     await clock.advance(60_000)

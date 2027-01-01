@@ -421,6 +421,7 @@ window.__ModuleLoader__.load({
       const usageText = usage && usage.events > 0
         ? `合计 ${formatTokens(usage.totalTokens)}（输入 ${formatTokens(usage.inputTokens)} / 输出 ${formatTokens(usage.outputTokens)} / 缓存 ${formatTokens(usage.cacheReadTokens)}，${usage.events} 条）`
         : '暂无数据'
+      const verificationLabels = { passed: '已通过', failed: '未通过', partial: '部分验证', unverified: '未验证' }
       const [memoryNotice, setMemoryNotice] = React.useState(null)
       const [memoryBusy, setMemoryBusy] = React.useState(false)
       const rememberRoutineSuccess = async () => {
@@ -510,6 +511,26 @@ window.__ModuleLoader__.load({
             task.pendingInputCount > 0 ? h('span', { key: 'v12', style: s.v }, `${task.pendingInputCount} 条（task_get 查看）`) : null,
           ].filter(Boolean)),
         ]),
+
+        task.verification ? h('div', { key: 'verification', style: s.section }, [
+          h('div', { key: 'l', style: s.sectionLabel }, '交付与验证'),
+          h('div', { key: 'status', style: { fontWeight: 600, marginBottom: '4px' } },
+            `验证结果：${verificationLabels[task.verification.status] ?? task.verification.status}`),
+          task.verification.summary ? h('div', { key: 'summary', style: { ...s.bodyText, whiteSpace: 'pre-wrap' } }, task.verification.summary) : null,
+          ...(task.verification.checks || []).map((check, index) => h('div', {
+            key: `check-${index}`, style: { fontSize: '12px', marginTop: '4px', color: 'var(--dsw-alias-label-secondary, #5c6576)' },
+          }, `${check.status === 'passed' ? '✓' : check.status === 'failed' ? '✗' : '•'} ${check.name}`
+            + `${check.command ? ` — ${check.command}` : ''}`
+            + `${check.exitCode !== null && check.exitCode !== undefined ? `（exit ${check.exitCode}）` : ''}`
+            + `${check.passed !== null && check.passed !== undefined ? ` 通过 ${check.passed}` : ''}`
+            + `${check.failed ? ` 失败 ${check.failed}` : ''}${check.skipped ? ` 跳过 ${check.skipped}` : ''}`)),
+          task.verification.baselineFailure ? h('div', { key: 'basefail', style: { ...s.hint, marginTop: '6px' } },
+            `修复前基线：${task.verification.baselineFailure}`) : null,
+          task.verification.uncovered && task.verification.uncovered.length > 0 ? h('div', { key: 'uncovered', style: { ...s.hint, marginTop: '4px' } },
+            `未覆盖：${task.verification.uncovered.join('；')}`) : null,
+          task.verification.headSha ? h('div', { key: 'sha', style: { ...s.hint, fontSize: '11px', marginTop: '4px' } },
+            `基线 ${String(task.verification.baseSha ?? '—').slice(0, 8)} → 候选 ${String(task.verification.headSha).slice(0, 8)}${task.verification.branchRef ? ` · ${task.verification.branchRef}` : ''}`) : null,
+        ]) : null,
 
         task.sessionId
           ? h('div', { key: 'hint', style: s.hint }, '任务在独立会话里执行，点下面按钮看它的执行过程或直接介入。')
@@ -954,6 +975,94 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    function CommitmentsPanel({ onBack }) {
+      const [loading, setLoading] = React.useState(true)
+      const [data, setData] = React.useState({ commitments: [], counts: null })
+      const [error, setError] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      const [title, setTitle] = React.useState('')
+      const [dueAt, setDueAt] = React.useState('')
+      const [detail, setDetail] = React.useState('')
+      const stateLabel = {
+        pending: '待回访', notifying: '提醒排队中', notified: '已提醒', fulfilled: '已完成回访',
+        cancelled: '已取消', blocked: '发送受阻',
+      }
+      const load = React.useCallback(async () => {
+        setLoading(true); setError(null)
+        try {
+          const response = await fetch('/api/wechat-tasks/commitments', { cache: 'no-store' })
+          const body = await response.json()
+          if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`)
+          setData({ commitments: body.commitments ?? [], counts: body.counts ?? null })
+        } catch (e) { setError(String((e && e.message) || e)) } finally { setLoading(false) }
+      }, [])
+      React.useEffect(() => { void load() }, [load])
+
+      const act = async (payload, text) => {
+        setNotice(null); setError(null)
+        try {
+          const response = await fetch('/api/wechat-tasks/commitments', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok || body.ok !== true) throw new Error(body.error || `HTTP ${response.status}`)
+          setNotice(text)
+          await load()
+        } catch (e) { setError(String((e && e.message) || e)) }
+      }
+      const create = () => {
+        if (!title.trim()) return setError('请填写要回访的承诺')
+        if (!dueAt) return setError('请选择回访时间')
+        const due = new Date(dueAt)
+        if (!Number.isFinite(due.getTime())) return setError('回访时间格式不对')
+        void act({ action: 'create', title: title.trim(), dueAt: due.toISOString(), detail: detail.trim() || undefined }, '已登记承诺；到点会回访。')
+          .then(() => { setTitle(''); setDueAt(''); setDetail('') })
+      }
+
+      return h('div', { style: s.page }, [
+        h('div', { key: 'head', style: s.head }, [
+          h('div', { key: 'row', style: { ...s.headRow, alignItems: 'center' } }, [
+            h('button', { key: 'back', type: 'button', style: s.back, onClick: onBack }, '← 返回任务台'),
+          ]),
+          h('h2', { key: 'title', style: s.title }, '承诺回访'),
+          h('div', { key: 'hint', style: s.hint }, '答应“明早九点告诉我”这类约定会记在这里。到点由插件主动回访；任务完成和按约回访分开结算，不会被“工作完成了”自动替代。'),
+        ]),
+        notice ? h('div', { key: 'notice', style: s.notice }, notice) : null,
+        error ? h('div', { key: 'error', style: s.notice }, `操作失败：${error}`) : null,
+        h('div', { key: 'create', style: { ...s.section, padding: '0 16px', marginTop: '12px' } }, [
+          h('div', { key: 'l', style: s.sectionLabel }, '登记一个约定回访'),
+          h('div', { key: 'row', style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, [
+            h('input', { key: 'title', value: title, placeholder: '要回访什么，例如：问一下修复结果', style: { ...policyInputStyle, flex: '1 1 220px' }, onChange: (event) => setTitle(event.target.value) }),
+            h('input', { key: 'due', type: 'datetime-local', value: dueAt, style: { ...policyInputStyle, width: '190px' }, onChange: (event) => setDueAt(event.target.value) }),
+            h('button', { key: 'add', type: 'button', style: { ...s.btn, ...s.btnPrimary }, onClick: create }, '登记承诺'),
+          ]),
+          h('input', { key: 'detail', value: detail, placeholder: '补充说明（可选）', style: { ...policyInputStyle, marginTop: '6px' }, onChange: (event) => setDetail(event.target.value) }),
+        ]),
+        loading ? h('div', { key: 'loading', style: s.empty }, '读取承诺中…')
+          : h('div', { key: 'list', style: s.body }, data.commitments.length === 0
+            ? h('div', { style: s.empty }, '还没有约定回访。')
+            : data.commitments.map((item) => {
+              const chipStyle = item.state === 'pending' ? s.chip : item.state === 'blocked' ? { ...s.chip, color: 'var(--dsw-alias-state-error-primary, #ec1313)' } : s.chip
+              return h('div', { key: `commitment-${item.id}`, style: { border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))', borderRadius: '10px', padding: '10px', marginBottom: '8px' } }, [
+                h('div', { key: 'meta', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, [
+                  h('span', { key: 'id', style: s.id }, `#${item.id}`),
+                  h('span', { key: 'state', style: chipStyle }, stateLabel[item.state] ?? item.state),
+                  item.taskId ? h('span', { key: 'task', style: s.chip }, `任务 ${item.taskId}`) : null,
+                ]),
+                h('div', { key: 'title', style: { fontWeight: 600, marginTop: '5px' } }, item.title),
+                item.detail ? h('div', { key: 'detail', style: { ...s.hint, marginTop: '4px' } }, item.detail) : null,
+                h('div', { key: 'due', style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary, #5c6576)', marginTop: '4px' } },
+                  `约定时间：${new Date(item.dueAt).toLocaleString('zh-CN', { hour12: false })}${item.notifiedAt ? ` · 已提醒 ${timeOf(item.notifiedAt)}` : ''}`),
+                ['pending', 'notifying', 'notified'].includes(item.state) ? h('div', { key: 'actions', style: { display: 'flex', gap: '6px', marginTop: '8px', flexWrap: 'wrap' } }, [
+                  h('button', { key: 'fulfill', type: 'button', style: { ...s.btn, padding: '4px 9px', fontSize: '12px' }, onClick: () => { void act({ id: item.id, action: 'fulfill' }, `承诺 #${item.id} 已标记完成回访。`) } }, '已完成回访'),
+                  h('button', { key: 'hour', type: 'button', style: { ...s.btn, padding: '4px 9px', fontSize: '12px' }, onClick: () => { void act({ id: item.id, action: 'reschedule', dueAt: new Date(Date.now() + 3600_000).toISOString() }, `承诺 #${item.id} 已改到 1 小时后。`) } }, '改到 1 小时后'),
+                  h('button', { key: 'cancel', type: 'button', style: { ...s.btn, padding: '4px 9px', fontSize: '12px' }, onClick: () => { void act({ id: item.id, action: 'cancel' }, `承诺 #${item.id} 已取消。`) } }, '取消'),
+                ]) : null,
+              ])
+            })),
+      ])
+    }
+
     function TasksPanel({ openSession }) {
       const { tasks, counts, error, loading, refresh } = useTasks()
       const action = useAction(refresh)
@@ -963,6 +1072,7 @@ window.__ModuleLoader__.load({
       const [showAllDone, setShowAllDone] = React.useState(false)
       const [showModelPolicy, setShowModelPolicy] = React.useState(false)
       const [showMemory, setShowMemory] = React.useState(false)
+      const [showCommitments, setShowCommitments] = React.useState(false)
 
       const selected = selectedId ? tasks.find((t) => t.id === selectedId) ?? null : null
 
@@ -971,6 +1081,9 @@ window.__ModuleLoader__.load({
       }
       if (showMemory) {
         return h(MemoryPanel, { key: 'memory-panel', onBack: () => setShowMemory(false) })
+      }
+      if (showCommitments) {
+        return h(CommitmentsPanel, { key: 'commitments-panel', onBack: () => setShowCommitments(false) })
       }
 
       if (selected) {
@@ -1011,6 +1124,11 @@ window.__ModuleLoader__.load({
           h('div', { key: 'row', style: s.headRow }, [
             h('h2', { key: 'title', style: s.title }, 'DevFish 任务台'),
             h('div', { key: 'header-actions', style: { display: 'flex', gap: '6px', alignItems: 'center' } }, [
+              h('button', {
+                key: 'commitments-button', type: 'button',
+                style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },
+                onClick: () => setShowCommitments(true),
+              }, '承诺回访'),
               h('button', {
                 key: 'memory-button', type: 'button',
                 style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },

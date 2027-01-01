@@ -208,6 +208,44 @@ CREATE TABLE IF NOT EXISTS assistant_task_models (
   selected_at       TEXT    NOT NULL
 );
 
+-- S4：任务交付的验证记录（基线/候选补丁/检查/未覆盖项；同任务保留历次）
+CREATE TABLE IF NOT EXISTS assistant_task_verifications (
+  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id               INTEGER NOT NULL,
+  run_id                TEXT,
+  verification_status   TEXT    NOT NULL DEFAULT 'unverified',
+  summary               TEXT,
+  checks_json           TEXT    NOT NULL DEFAULT '[]',
+  uncovered_json        TEXT    NOT NULL DEFAULT '[]',
+  baseline_failure      TEXT,
+  base_sha              TEXT,
+  head_sha              TEXT,
+  branch_ref            TEXT,
+  worktree_path         TEXT,
+  created_at            TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_verification_task ON assistant_task_verifications(task_id, id);
+
+-- S4：跨天承诺与回访（工作完成与按约通知分别结算）
+CREATE TABLE IF NOT EXISTS assistant_commitments (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id           INTEGER,
+  title             TEXT    NOT NULL,
+  detail            TEXT,
+  owner_id          TEXT    NOT NULL DEFAULT 'local',
+  due_at            TEXT    NOT NULL,
+  timezone          TEXT    NOT NULL DEFAULT 'Asia/Shanghai',
+  check_at          TEXT,
+  fallback_channel  TEXT,
+  state             TEXT    NOT NULL DEFAULT 'pending',
+  outbox_id         INTEGER,
+  notified_at       TEXT,
+  fulfilled_at      TEXT,
+  created_at        TEXT    NOT NULL,
+  updated_at        TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_commitments_due ON assistant_commitments(state, due_at);
+
 CREATE TABLE IF NOT EXISTS assistant_runs (
   run_id        TEXT    PRIMARY KEY,
   task_id       INTEGER NOT NULL,
@@ -551,6 +589,41 @@ function normalizeModelPolicy(raw) {
   return { ok: true, policy: { rules } }
 }
 
+const VERIFICATION_STATUSES = new Set(['passed', 'failed', 'partial', 'unverified'])
+
+/** S4：规整 task_finish 的验证证据；未提供时返回 null（旧任务保持兼容）。 */
+function normalizeVerificationArgs(args = {}) {
+  if (args.verificationStatus === undefined && args.verificationSummary === undefined
+    && args.verificationChecks === undefined && args.baselineFailure === undefined) return null
+  const requested = typeof args.verificationStatus === 'string' ? args.verificationStatus.trim().toLowerCase() : ''
+  const status = VERIFICATION_STATUSES.has(requested) ? requested : 'unverified'
+  const checks = []
+  if (Array.isArray(args.verificationChecks)) {
+    for (const raw of args.verificationChecks.slice(0, 50)) {
+      if (!raw || typeof raw !== 'object') continue
+      const text = (key, max = 200) => (raw[key] === undefined || raw[key] === null ? null : String(raw[key]).slice(0, max))
+      const int = (key) => (Number.isInteger(raw[key]) ? raw[key] : (Number.isFinite(Number(raw[key])) && raw[key] !== '' && raw[key] !== null ? Math.trunc(Number(raw[key])) : null))
+      checks.push({
+        name: text('name', 120) ?? '检查', status: text('status', 32) ?? null,
+        command: text('command', 300), exitCode: int('exitCode'),
+        passed: int('passed'), failed: int('failed'), skipped: int('skipped'),
+        durationMs: Number.isFinite(Number(raw.durationMs)) ? Number(raw.durationMs) : null,
+        note: text('note', 500),
+      })
+    }
+  }
+  const uncovered = Array.isArray(args.verificationUncovered)
+    ? args.verificationUncovered.filter((item) => typeof item === 'string' && item.trim()).slice(0, 30).map((item) => item.trim().slice(0, 300))
+    : []
+  return {
+    status,
+    summary: typeof args.verificationSummary === 'string' ? args.verificationSummary.trim().slice(0, 1000) : null,
+    checks,
+    uncovered,
+    baselineFailure: typeof args.baselineFailure === 'string' ? args.baselineFailure.trim().slice(0, 1000) : null,
+  }
+}
+
 function resolveDshHome() {
   return process.env.DSH_HOME || join(homedir(), '.dsh')
 }
@@ -604,6 +677,9 @@ export function apply(ctx, config = {}) {
   const notifyRetrySweepSeconds = Number.isInteger(config.notifyRetrySweepSeconds) && config.notifyRetrySweepSeconds >= 1
     ? config.notifyRetrySweepSeconds
     : 15
+  const commitmentSweepSeconds = Number.isFinite(config.commitmentSweepSeconds) && config.commitmentSweepSeconds >= 1
+    ? Math.floor(config.commitmentSweepSeconds)
+    : 30
 
   // 默认直接回答 / 明确执行请求直接建任务；只有显式 triageRequireConfirm:true 才保留兼容的拟建确认。
   const triageConfirmEnabled = config.triageRequireConfirm === true
@@ -1003,6 +1079,7 @@ export function apply(ctx, config = {}) {
       '   判断原则：生产发布/上线/主分支合并、资金/客户/数据/安全影响、需要用户决定或结果不确定 → now；',
       '   用户正在等的普通结果 → soon；确定的例行成功 → digest；无变化、纯查询、用户不需要知道 → silent。',
       '   不要为讨好用户把例行任务标 now，也不要把失败、风险或需要用户决定的事藏进摘要或 silent。',
+      '   - S4 验证证据（实际做过才填）：verificationStatus=passed/failed/partial/unverified；verificationSummary；verificationChecks=[{name,status,command,exitCode,passed,failed,skipped,durationMs,note}]；verificationUncovered；baselineFailure。环境缺失/只跑了一部分就如实传 partial/unverified，不能把部分验证写成 passed；failed 会被拒并保持 running。',
       '4. 执行失败调用 task_fail：id 用任务编号，claimToken 用刚才 claim 的返回值，error 写清失败原因。',
       '',
       `任务标题：${task.title}`,
@@ -1971,6 +2048,126 @@ function captureFeedbackCandidate(session, event) {
     const row = db.prepare('SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(taskId)
     if (!row) return null
     return `通知：${row.level}（${row.reason ?? ''}${row.delivery_status ? `；${row.delivery_status}` : ''}）`
+  }
+
+  /** S4：把本次 Run 的基线/候选/检查写入验证证据表。 */
+  function recordTaskVerification(taskId, run, args = {}) {
+    if (!run) return null
+    if (run.worktree_path) {
+      try { captureRunCandidate(db, { runId: run.run_id }) } catch { /* git 不可用也记录已有字段 */ }
+    }
+    const latestRun = db.prepare('SELECT * FROM assistant_runs WHERE run_id = ?').get(run.run_id) ?? run
+    const normalized = normalizeVerificationArgs(args)
+    const v = normalized ?? { status: 'unverified', summary: null, checks: [], uncovered: [], baselineFailure: null }
+    const at = nowIso()
+    const info = db.prepare(
+      `INSERT INTO assistant_task_verifications
+        (task_id, run_id, verification_status, summary, checks_json, uncovered_json, baseline_failure,
+         base_sha, head_sha, branch_ref, worktree_path, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      taskId, run.run_id, v.status, v.summary, JSON.stringify(v.checks), JSON.stringify(v.uncovered), v.baselineFailure,
+      latestRun.base_sha ?? null, latestRun.head_sha ?? null, latestRun.branch_ref ?? null, latestRun.worktree_path ?? null, at,
+    )
+    return { id: Number(info.lastInsertRowid), ...v, baseSha: latestRun.base_sha ?? null, headSha: latestRun.head_sha ?? null }
+  }
+
+  /** S4：跨天承诺。回访提醒由后台扫到期项发出；工作完成只改 task，不自动改承诺。 */
+  function commitmentView(row) {
+    return {
+      id: row.id, taskId: row.task_id === null || row.task_id === undefined ? null : codeOf(row.task_id),
+      title: row.title, detail: row.detail, dueAt: row.due_at, timezone: row.timezone,
+      checkAt: row.check_at, fallbackChannel: row.fallback_channel, state: row.state,
+      outboxId: row.outbox_id, notifiedAt: row.notified_at, fulfilledAt: row.fulfilled_at,
+      createdAt: row.created_at, updatedAt: row.updated_at,
+    }
+  }
+
+  function createCommitment(args = {}) {
+    const title = typeof args.title === 'string' ? args.title.trim().slice(0, 300) : ''
+    if (!title) throw new Error('承诺标题不能为空')
+    const dueAtMs = Date.parse(args.dueAt ?? '')
+    if (!Number.isFinite(dueAtMs)) throw new Error('dueAt 必须是可解析的 ISO 时间，例如 2027-01-02T09:00:00+08:00')
+    const taskId = args.taskId === undefined || args.taskId === null || args.taskId === '' ? null : idOf(args.taskId)
+    if (args.taskId !== undefined && args.taskId !== null && args.taskId !== '' && taskId === null) throw new Error('无法识别关联任务编号')
+    if (taskId !== null && !selectTask.get(taskId)) throw new Error(`任务不存在：${codeOf(taskId)}`)
+    const at = nowIso()
+    const dueAt = new Date(dueAtMs).toISOString()
+    const info = db.prepare(
+      `INSERT INTO assistant_commitments
+         (task_id, title, detail, owner_id, due_at, timezone, check_at, fallback_channel, state, created_at, updated_at)
+       VALUES (?, ?, ?, 'local', ?, ?, ?, ?, 'pending', ?, ?)`,
+    ).run(
+      taskId, title,
+      typeof args.detail === 'string' ? args.detail.trim().slice(0, 2000) : null,
+      dueAt,
+      typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim().slice(0, 80) : 'Asia/Shanghai',
+      typeof args.checkAt === 'string' && Number.isFinite(Date.parse(args.checkAt)) ? new Date(args.checkAt).toISOString() : null,
+      typeof args.fallbackChannel === 'string' ? args.fallbackChannel.trim().slice(0, 80) : null,
+      at, at,
+    )
+    return db.prepare('SELECT * FROM assistant_commitments WHERE id = ?').get(Number(info.lastInsertRowid))
+  }
+
+  function updateCommitment(id, action, args = {}) {
+    const row = db.prepare('SELECT * FROM assistant_commitments WHERE id = ?').get(id)
+    if (!row) throw new Error(`承诺不存在：${id}`)
+    const at = nowIso()
+    if (action === 'fulfill' || action === 'cancel' || action === 'reopen') {
+      const state = action === 'fulfill' ? 'fulfilled' : action === 'cancel' ? 'cancelled' : 'pending'
+      db.prepare('UPDATE assistant_commitments SET state = ?, fulfilled_at = ?, updated_at = ? WHERE id = ?')
+        .run(state, state === 'fulfilled' ? at : null, at, id)
+      return db.prepare('SELECT * FROM assistant_commitments WHERE id = ?').get(id)
+    }
+    if (action === 'reschedule') {
+      const dueAtMs = Date.parse(args.dueAt ?? '')
+      if (!Number.isFinite(dueAtMs)) throw new Error('reschedule 需要有效的 dueAt')
+      db.prepare("UPDATE assistant_commitments SET due_at = ?, state = 'pending', notified_at = NULL, updated_at = ? WHERE id = ?")
+        .run(new Date(dueAtMs).toISOString(), at, id)
+      return db.prepare('SELECT * FROM assistant_commitments WHERE id = ?').get(id)
+    }
+    throw new Error('不支持的承诺操作')
+  }
+
+  let commitmentSweepBusy = false
+  async function sweepCommitments() {
+    if (commitmentSweepBusy) return 0
+    commitmentSweepBusy = true
+    let processed = 0
+    try {
+      const due = db.prepare(
+        "SELECT * FROM assistant_commitments WHERE state = 'pending' AND due_at <= ? ORDER BY due_at, id LIMIT 20",
+      ).all(nowIso())
+      for (const row of due) {
+        try {
+          const lines = [`⏰ 约定回访 #${row.id}：${row.title}`]
+          if (row.detail) lines.push('', row.detail)
+          if (row.task_id !== null && row.task_id !== undefined) lines.push('', `关联任务：${codeOf(row.task_id)}`)
+          lines.push('', `约定时间：${row.due_at}${row.timezone ? `（${row.timezone}）` : ''}`,
+            '到点了，请核对结果。工作是否完成与这次按约回访分开结算。')
+          const sent = await notify(lines.join('\n'), null, {
+            purpose: 'commitment-due', idempotencyKey: `commitment:${row.id}:due`,
+          })
+          const at = nowIso()
+          if (sent.sent) {
+            db.prepare("UPDATE assistant_commitments SET state = 'notified', notified_at = ?, outbox_id = COALESCE(?, outbox_id), updated_at = ? WHERE id = ?")
+              .run(at, sent.outboxId ?? null, at, row.id)
+          } else if (sent.queued || sent.unknown || sent.sending) {
+            db.prepare("UPDATE assistant_commitments SET state = 'notifying', outbox_id = COALESCE(?, outbox_id), updated_at = ? WHERE id = ? AND state = 'pending'")
+              .run(sent.outboxId ?? null, at, row.id)
+          } else {
+            db.prepare("UPDATE assistant_commitments SET state = 'blocked', outbox_id = COALESCE(?, outbox_id), updated_at = ? WHERE id = ? AND state = 'pending'")
+              .run(sent.outboxId ?? null, at, row.id)
+          }
+          processed += 1
+        } catch (error) {
+          logger?.warn?.(`[dsh-devfish-tasks] 承诺回访 #${row.id} 发送失败：${error?.message ?? error}`)
+        }
+      }
+      return processed
+    } finally {
+      commitmentSweepBusy = false
+    }
   }
 
   function recordEvent(id, fromStatus, toStatus, note) {
@@ -3813,6 +4010,23 @@ function captureFeedbackCandidate(session, event) {
       userWaiting: { type: 'boolean', description: '用户是否明确在等这次结果' },
       why: { type: 'string', description: '一句话说明为什么建议这个通知档位' },
       nextStep: { type: 'string', description: '需要用户做什么，例如“无需操作，已验证通过”或“请回复是否回滚”' },
+      verificationStatus: { type: 'string', description: 'S4 交付验证：passed / failed / partial / unverified（不填=未验证）' },
+      verificationSummary: { type: 'string', description: '验证结论/范围，一两句话' },
+      verificationChecks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            name: { type: 'string' }, status: { type: 'string' }, command: { type: 'string' },
+            exitCode: { type: 'integer' }, passed: { type: 'integer' }, failed: { type: 'integer' },
+            skipped: { type: 'integer' }, durationMs: { type: 'number' }, note: { type: 'string' },
+          },
+        },
+        description: '实际跑过的检查：name/status/command/exitCode/passed/failed/skipped/durationMs/note',
+      },
+      verificationUncovered: { type: 'array', items: { type: 'string' }, description: '未验证/未覆盖项' },
+      baselineFailure: { type: 'string', description: '修复前的基线失败现象/错误（可复算）' },
     },
     async execute(args) {
       const id = idOf(args.id)
@@ -3836,6 +4050,12 @@ function captureFeedbackCandidate(session, event) {
           `完成回报被拦：还有补充输入未确认消费（已消费到 #${finishingRun.consumed_seq ?? 0}，最新 #${lastInputSeq}）`)
         return `已收到 ${codeOf(id)} 的完成回报，但还有补充输入未确认消费（最新 #${lastInputSeq}）。请先 task_get 查看新要求并调用 task_ack_input 确认后，再重新 task_finish；任务状态不变。`
       }
+      const explicitVerification = normalizeVerificationArgs(args)
+      if (explicitVerification?.status === 'failed') {
+        recordTaskVerification(id, finishingRun, args)
+        recordEvent(id, null, 'verification-failed', `验证未通过：${explicitVerification.summary ?? '检查失败'}`)
+        return `验证未通过，任务仍为 running：${explicitVerification.summary ?? '检查失败'}。请先修复后重新验证，或用 task_fail 如实报告失败。`
+      }
       transition(id, STATUS.done, {
         result_summary: args.resultSummary,
         result_path: args.resultPath ?? null,
@@ -3846,9 +4066,13 @@ function captureFeedbackCandidate(session, event) {
         claim_token: null,
       }, '完成')
       closeActiveRun(id, 'reported', 'reported')
+      recordTaskVerification(id, finishingRun, args)
+      const decisionArgs = explicitVerification && explicitVerification.status !== 'passed'
+        ? { ...args, uncertain: true }
+        : args
       let decision = decideNotification({
         task: row,
-        args,
+        args: decisionArgs,
         config: { defaultSuccessLevel: config.defaultSuccessLevel },
       })
       decision = { ...decision, baselineLevel: decision.level }
@@ -3881,7 +4105,7 @@ function captureFeedbackCandidate(session, event) {
         legacyImmediate = true
         decision = { ...decision, level: 'now', reason: `${decision.reason}；摘要已关闭，改为即时` }
       }
-      const decisionId = recordDecision(id, decision, args)
+      const decisionId = recordDecision(id, decision, decisionArgs)
 
       if (decision.level === 'now') {
         const text = composeImmediate({ task: row, args })
@@ -4148,6 +4372,60 @@ function captureFeedbackCandidate(session, event) {
     }))
   }
 
+  // ---- S4：跨天承诺工具（到点由后台扫到期项发出回访提醒；工作完成与按约回访分开结算） ----
+  ctx.tools.register(stringTool({
+    name: 'commitment_create',
+    description:
+      '登记跨天承诺/约定回访（例如“明早九点告诉我结果”）。dueAt 用带时区的 ISO 8601；到点后插件会主动提醒。'
+      + '不要把承诺只写在聊天里；工作完成不等于按约通知完成。',
+    parameters: {
+      title: { type: 'string', required: true, description: '约定要回访什么' },
+      dueAt: { type: 'string', required: true, description: '回访时间 ISO 8601（带时区），例如 2027-01-02T09:00:00+08:00' },
+      detail: { type: 'string', description: '补充说明/验收口径/备选通道' },
+      taskId: { type: 'string', description: '可选：关联任务编号 T-xxxx' },
+      timezone: { type: 'string', description: '时区，默认 Asia/Shanghai' },
+      checkAt: { type: 'string', description: '可选：下次检查时间 ISO 8601' },
+      fallbackChannel: { type: 'string', description: '可选：备用通知通道说明' },
+    },
+    execute(args) {
+      const row = createCommitment(args)
+      return `已登记承诺 #${row.id}：${row.title}；到期 ${row.due_at}（${row.timezone}）。到点会按约回访，不会被工作完成自动替代。`
+    },
+  }))
+  ctx.tools.register(stringTool({
+    name: 'commitment_list',
+    description: '查看跨天承诺/约定回访（pending/notifying/notified/fulfilled/cancelled/blocked），可按状态过滤。',
+    parameters: {
+      state: { type: 'string', description: '可选：pending / notified / fulfilled / cancelled / blocked 等' },
+      limit: { type: 'integer', description: '最多返回条数，默认 30，最大 100' },
+    },
+    execute(args) {
+      const limit = Math.min(Math.max(Number(args.limit) || 30, 1), 100)
+      const rows = args.state
+        ? db.prepare('SELECT * FROM assistant_commitments WHERE state = ? ORDER BY due_at, id LIMIT ?').all(String(args.state), limit)
+        : db.prepare('SELECT * FROM assistant_commitments ORDER BY due_at, id LIMIT ?').all(limit)
+      if (rows.length === 0) return '没有符合条件的承诺。'
+      return rows.map((row) => {
+        const task = row.task_id === null || row.task_id === undefined ? '' : ` 任务=${codeOf(row.task_id)}`
+        const notified = row.notified_at ? ` 已回访=${row.notified_at}` : ''
+        return `#${row.id} [${row.state}] ${row.title} — 到期 ${row.due_at}${task}${notified}`
+      }).join('\n')
+    },
+  }))
+  ctx.tools.register(stringTool({
+    name: 'commitment_update',
+    description: '更新跨天承诺：fulfill 完成回访、cancel 取消、reopen 重开、reschedule 改期（传 dueAt）。',
+    parameters: {
+      id: { type: 'integer', required: true, description: '承诺编号 #id' },
+      action: { type: 'string', required: true, description: 'fulfill / cancel / reopen / reschedule' },
+      dueAt: { type: 'string', description: 'reschedule 时的新到期时间 ISO 8601' },
+    },
+    execute(args) {
+      const row = updateCommitment(Number(args.id), String(args.action), args)
+      return `承诺 #${row.id} 已更新为 [${row.state}]：${row.title}${row.due_at ? `；到期 ${row.due_at}` : ''}`
+    },
+  }))
+
   // ---- 系统提示：分流规则（默认仅微信通道会话生效，config.routingPrompt=false 可完全关闭） ----
   if (config.routingPrompt !== false) {
     ctx.inject(['systemPrompt', 'dshIm'], (scoped) => {
@@ -4232,6 +4510,7 @@ function captureFeedbackCandidate(session, event) {
           const finalEventByTask = new Map()
           const modelByTask = new Map()
           const projectScopeByTask = new Map()
+          const verificationByTask = new Map()
           if (taskIdsForStats.length > 0) {
             const statPlaceholders = taskIdsForStats.map(() => '?').join(',')
             for (const usage of db.prepare(
@@ -4264,6 +4543,13 @@ function captureFeedbackCandidate(session, event) {
               if (name) projectScopeByTask.set(control.task_id, `project:${name.toLowerCase()}`)
               else if (control.repo_id) projectScopeByTask.set(control.task_id, `project:${control.repo_id}`)
             }
+            for (const verification of db.prepare(
+              `SELECT v.task_id, v.verification_status, v.summary, v.checks_json, v.uncovered_json,
+                      v.baseline_failure, v.base_sha, v.head_sha, v.branch_ref, v.worktree_path, v.created_at
+                 FROM assistant_task_verifications v
+                 JOIN (SELECT task_id, MAX(id) AS id FROM assistant_task_verifications
+                        WHERE task_id IN (${statPlaceholders}) GROUP BY task_id) latest ON latest.id = v.id`,
+            ).all(...taskIdsForStats)) verificationByTask.set(verification.task_id, verification)
           }
           const counts = Object.fromEntries(
             ['proposed', 'pending', 'running', 'done', 'failed', 'cancelled'].map((key) => [
@@ -4288,6 +4574,8 @@ function captureFeedbackCandidate(session, event) {
                 && ['done', 'failed', 'cancelled'].includes(row.status) ? finalEvent.at : null
               const durationMs = completedAt ? Math.max(0, Date.parse(completedAt) - Date.parse(row.created_at)) : null
               const modelRow = modelByTask.get(row.id) ?? null
+              const verificationRow = verificationByTask.get(row.id) ?? null
+              const parseJsonArray = (text) => { try { const value = JSON.parse(text ?? '[]'); return Array.isArray(value) ? value : [] } catch { return [] } }
               return {
                 id: codeOf(row.id),
                 title: row.title,
@@ -4326,6 +4614,15 @@ function captureFeedbackCandidate(session, event) {
                   reasoningEffort: modelRow.reasoning_effort ?? null, source: modelRow.source,
                 } : null,
                 projectScope: projectScopeByTask.get(row.id) ?? null,
+                verification: verificationRow ? {
+                  status: verificationRow.verification_status, summary: verificationRow.summary,
+                  checks: parseJsonArray(verificationRow.checks_json),
+                  uncovered: parseJsonArray(verificationRow.uncovered_json),
+                  baselineFailure: verificationRow.baseline_failure,
+                  baseSha: verificationRow.base_sha, headSha: verificationRow.head_sha,
+                  branchRef: verificationRow.branch_ref, worktreePath: verificationRow.worktree_path,
+                  createdAt: verificationRow.created_at,
+                } : null,
               }
             }),
             counts,
@@ -4636,6 +4933,45 @@ function captureFeedbackCandidate(session, event) {
 
     scoped.effect(() => scoped.webServer.register({
       kind: 'exact',
+      path: '/api/wechat-tasks/commitments',
+      handler(req, res) {
+        if (req.method === 'GET') {
+          try {
+            const rows = db.prepare('SELECT * FROM assistant_commitments ORDER BY due_at, id LIMIT 100').all()
+            const counts = {}
+            for (const state of ['pending', 'notifying', 'notified', 'fulfilled', 'cancelled', 'blocked']) {
+              counts[state] = rows.filter((row) => row.state === state).length
+            }
+            reply(res, 200, { now: nowIso(), commitments: rows.map(commitmentView), counts })
+          } catch (error) {
+            reply(res, 500, { error: String(error?.message ?? error) })
+          }
+          return
+        }
+        if (req.method !== 'POST') return reply(res, 405, { ok: false, error: 'method-not-allowed' })
+        let raw = ''
+        req.on('data', (chunk) => {
+          raw += chunk
+          if (raw.length > 32768) req.destroy()
+        })
+        req.on('end', () => {
+          try {
+            const payload = JSON.parse(raw || '{}')
+            if (payload.action === 'create') {
+              const row = createCommitment(payload)
+              return reply(res, 200, { ok: true, commitment: commitmentView(row) })
+            }
+            const row = updateCommitment(Number(payload.id), String(payload.action || ''), payload)
+            return reply(res, 200, { ok: true, commitment: commitmentView(row) })
+          } catch (error) {
+            reply(res, 400, { ok: false, error: String(error?.message ?? error) })
+          }
+        })
+      },
+    }), 'dsh-devfish-tasks: route commitments')
+
+    scoped.effect(() => scoped.webServer.register({
+      kind: 'exact',
       path: '/api/wechat-tasks/model-policy',
       handler(req, res) {
         if (req.method === 'GET') {
@@ -4705,6 +5041,15 @@ function captureFeedbackCandidate(session, event) {
     }), 'dsh-devfish-tasks: route model policy')
 
   })
+
+  // S4：承诺到期扫描；启动先扫一次，之后按 commitmentSweepSeconds 周期扫（重启后能补到已过期的 pending）。
+  ctx.effect(() => {
+    let stopped = false
+    const tick = () => { if (!stopped) void sweepCommitments().catch((error) => logger?.warn?.(`[dsh-devfish-tasks] 承诺扫描失败：${error?.message ?? error}`)) }
+    const timer = setInterval(tick, commitmentSweepSeconds * 1000)
+    queueMicrotask(tick)
+    return () => { stopped = true; clearInterval(timer) }
+  }, 'dsh-devfish-tasks: commitment sweeper')
 
   // 放到 apply 末尾：recordEvent 依赖后面才初始化的 insertEvent。
   invalidateStaleApprovals()
