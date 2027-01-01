@@ -31,8 +31,8 @@ function callRoute(h, method, path, payload) {
     if (method === 'POST') queueMicrotask(() => { req.emit('data', Buffer.from(JSON.stringify(payload ?? {}))); req.emit('end') })
   })
 }
-function createClaim(h, title, body) {
-  const created = h.tools.get('task_create').execute({ title, body })
+function createClaim(h, title, body, extra = {}) {
+  const created = h.tools.get('task_create').execute({ title, body, ...extra })
   const id = /T-\d+/.exec(created)[0]
   const numeric = Number(id.slice(2))
   const claimed = h.tools.get('task_claim').execute({ workerId: `worker-${numeric}`, id })
@@ -202,6 +202,31 @@ test('S3 记忆界面接口：四类视图可读、证据可展开、POST revoke
     result = await callRoute(h, 'GET', '/api/wechat-tasks/memory?view=revoked')
     assert.ok(result.body.memories.some((m) => m.id === activeRule.id && m.status === 'deprecated'))
     assert.ok(result.body.counts.revoked >= 1)
+  } finally {
+    await h.close()
+  }
+})
+
+test('默认初始化：有分类的完成任务即使工人建议 silent 也至少给完成摘要；任务明确说不用告诉我才静默', async () => {
+  const h = createPluginHarness({ ...baseConfig })
+  try {
+    const codeTask = createClaim(h, '改一个按钮文案', '只改按钮文字，完成后说一下', { kind: 'code' })
+    await h.tools.get('task_finish').execute({
+      id: codeTask.id, claimToken: codeTask.token, resultSummary: '按钮文案已修改并核对',
+      suggestedLevel: 'silent', needsAction: false, impact: 'none', uncertain: false, userWaiting: false, why: '例行成功',
+    })
+    let decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', codeTask.numeric)[0]
+    assert.equal(decision.level, 'digest', '有分类的开发任务默认给完成摘要')
+    assert.match(decision.reason_codes, /default-completion-report/)
+    assert.match(decision.reason, /默认初始化规则/)
+
+    const researchTask = createClaim(h, '只读核对一个旧接口', '只读检查，无变化就不用告诉我', { kind: 'research' })
+    await h.tools.get('task_finish').execute({
+      id: researchTask.id, claimToken: researchTask.token, resultSummary: '核对完成，无变化',
+      suggestedLevel: 'silent', needsAction: false, impact: 'none', uncertain: false, userWaiting: false, why: '用户明确不用告诉',
+    })
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', researchTask.numeric)[0]
+    assert.equal(decision.level, 'silent', '任务正文明确说不用告诉我，仍可静默')
   } finally {
     await h.close()
   }

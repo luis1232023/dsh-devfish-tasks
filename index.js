@@ -1079,6 +1079,7 @@ export function apply(ctx, config = {}) {
       '   判断原则：生产发布/上线/主分支合并、资金/客户/数据/安全影响、需要用户决定或结果不确定 → now；',
       '   用户正在等的普通结果 → soon；确定的例行成功 → digest；无变化、纯查询、用户不需要知道 → silent。',
       '   不要为讨好用户把例行任务标 now，也不要把失败、风险或需要用户决定的事藏进摘要或 silent。',
+      '   有任务分类的完成任务默认要给出「完成摘要」：suggestedLevel 用 digest（或更重要），不要用 silent 省略汇报；只有任务明确要求不汇报/只归档，或已生效的记忆、专注模式，系统才允许静默。',
       '   - S4 验证证据（实际做过才填）：verificationStatus=passed/failed/partial/unverified；verificationSummary；verificationChecks=[{name,status,command,exitCode,passed,failed,skipped,durationMs,note}]；verificationUncovered；baselineFailure。环境缺失/只跑了一部分就如实传 partial/unverified，不能把部分验证写成 passed；failed 会被拒并保持 running。',
       '4. 执行失败调用 task_fail：id 用任务编号，claimToken 用刚才 claim 的返回值，error 写清失败原因。',
       '',
@@ -4097,6 +4098,20 @@ function captureFeedbackCandidate(session, event) {
           ...decision, level: 'silent',
           reason: `${decision.reason}；处于临时专注模式 #${focusWindow.id}（${focusWindow.scope}）：非紧急摘要只归档`,
           reasonCodes: [...(decision.reasonCodes ?? []), 'focus_mode', `focus:${focusWindow.id}`],
+        }
+      }
+      // S3/S4 默认初始化：有分类的任务完成后至少要给出「完成摘要」；只有任务明确要求不汇报、已生效记忆或临时专注才可静默。
+      // 无分类的历史/普通任务沿用旧策略，避免影响旧行为与测试。
+      const classifiedTask = typeof row.kind === 'string' && row.kind.trim() !== ''
+      const explicitQuietRequest = /(?:不用|不要|别|无需|不必|不需要).{0,4}(?:告诉|通知|汇报|推送|发|打扰)|只归档|直接归档|归档即可|不推送/.test(
+        `${row.title ?? ''}\n${row.body ?? ''}`,
+      )
+      const silenceAllowed = routineRule?.level === 'silent' || !!focusWindow || explicitQuietRequest
+      if (classifiedTask && decision.level === 'silent' && decision.factors.suggestedLevel === 'silent' && !silenceAllowed) {
+        decision = {
+          ...decision, level: 'digest',
+          reason: `${decision.reason}；默认初始化规则：有分类的任务完成要给出完成摘要（只有任务明确要求、已生效记忆或专注模式可静默）`,
+          reasonCodes: [...(decision.reasonCodes ?? []), 'default-completion-report'],
         }
       }
       // digestNotifications=false 是旧版兼容开关：所有摘要档降级为即时推送（除非明确 silent）。

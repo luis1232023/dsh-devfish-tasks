@@ -58,3 +58,12 @@
 - 规则 compiler 基于稳定 key + 明确词，不做 LLM 语义推断；不确定的归纳只进 hypothesis/候选。
 - 专注模式 UI 只放全局 1 小时快捷按钮；API 支持 project/channel scope 与 1–1440 分钟。
 - 「按项目灰度/影子切换」用 baseline_level 回放对比 + 规则作用域实现；没有单独的 per-project rollout 开关。
+
+## 2027-01-01 补充：初始化默认完成汇报
+
+- 有分类（`task.kind` 非空）的任务完成时，即使工人建议 `silent`，默认也至少给 **digest 完成摘要**；
+  决策 reason_codes 记 `default-completion-report`。
+- 只有三种情况可以静默：任务标题/正文明确说「不用告诉我 / 只归档 / 不推送」；命中已确认记忆规则（silent）；处于临时专注模式。
+- 无分类任务沿用旧策略（兼容旧任务与旧测试）。
+- worker prompt 增加要求：有分类完成任务用 digest 或更重要，不要用 silent 省略汇报。
+- 测试 `test/s3-memory-attention.test.mjs` 覆盖：kind=code + silent 建议 → digest；正文「不用告诉我」→ silent。
