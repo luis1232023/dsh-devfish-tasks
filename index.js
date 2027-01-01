@@ -208,6 +208,24 @@ CREATE TABLE IF NOT EXISTS assistant_task_models (
   selected_at       TEXT    NOT NULL
 );
 
+-- 任务来源快照（通道中立）：task_origin 只记录「从哪来」；回复目标 target id 留给后续多通道投递接线。
+CREATE TABLE IF NOT EXISTS assistant_task_sources (
+  task_id           INTEGER PRIMARY KEY,
+  channel           TEXT    NOT NULL,          -- canonical: weixin / feishu / ...
+  bot_id            TEXT,
+  conversation_key  TEXT,
+  chat_type         TEXT,
+  chat_id           TEXT,
+  thread_id         TEXT,
+  sender_id         TEXT,
+  sender_name       TEXT,
+  source_session_id TEXT,
+  reply_target_id   TEXT,                      -- 预留：后续 dsh-im 主动投递 target alias
+  source_kind       TEXT    NOT NULL DEFAULT 'captured', -- dsh-im / raw-text / legacy / default
+  captured_at       TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_task_sources_channel ON assistant_task_sources(channel);
+
 -- S4：任务交付的验证记录（基线/候选补丁/检查/未覆盖项；同任务保留历次）
 CREATE TABLE IF NOT EXISTS assistant_task_verifications (
   id                    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -849,6 +867,20 @@ export function apply(ctx, config = {}) {
   ]) {
     if (!decisionColumnsS3.includes(name)) db.exec(`ALTER TABLE notification_decisions ADD COLUMN ${name} ${definition}`)
   }
+  // S4/S5 通道中性来源：旧的 'wechat' 统一为 dsh-im 的 'weixin'；历史任务从来源消息回填任务来源快照。
+  db.exec("UPDATE messages SET channel = 'weixin' WHERE lower(coalesce(channel, '')) = 'wechat'")
+  db.exec(`
+    INSERT OR IGNORE INTO assistant_task_sources
+      (task_id, channel, source_session_id, source_kind, captured_at)
+    SELECT t.id,
+           CASE lower(coalesce(m.channel, ''))
+             WHEN 'wechat' THEN 'weixin'
+             WHEN '' THEN 'weixin'
+             ELSE lower(m.channel)
+           END,
+           m.session_id, 'legacy', t.created_at
+      FROM tasks t LEFT JOIN messages m ON m.id = t.origin_message_id
+  `)
 
   ctx.effect(() => () => {
     try {
@@ -911,6 +943,72 @@ export function apply(ctx, config = {}) {
     }
     if (ctrl?.repo_id) return `project:${ctrl.repo_id}`
     return null
+  }
+
+  /** 把 dsh-im 的通道名归一为稳定小写值（wechat → weixin）。 */
+  function normalizeChannelName(raw) {
+    const value = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+    if (!value) return ''
+    if (value === 'wechat' || value === 'weixin' || value === '微信') return 'weixin'
+    if (value === 'lark' || value === 'feishu' || value === '飞书') return 'feishu'
+    return value.slice(0, 40)
+  }
+
+  /** 用当前发起者的会话元数据（dsh-im describeConversationSync）取真实来源；读不到才留空。 */
+  function currentSourceContext() {
+    let sessionId = null
+    try {
+      const initiator = agentsApi && typeof agentsApi.currentInitiator === 'function' ? agentsApi.currentInitiator() : null
+      if (initiator && typeof initiator.id === 'string' && initiator.id) sessionId = initiator.id
+    } catch { /* 无发起者上下文时继续用来源文本兜底 */ }
+    let conversation = null
+    try {
+      if (sessionId && dshImApi && typeof dshImApi.describeConversationSync === 'function') {
+        conversation = dshImApi.describeConversationSync(sessionId)
+      }
+    } catch { conversation = null }
+    let channel = normalizeChannelName(conversation?.channel)
+    let sourceKind = conversation ? 'dsh-im' : ''
+    return {
+      channel, sessionId, conversation: conversation ?? null, sourceKind,
+      botId: conversation?.botId ?? null, conversationKey: conversation?.conversationKey ?? null,
+      chatType: conversation?.chatType ?? null, chatId: conversation?.chatId ?? null,
+      threadId: conversation?.threadId ?? null, senderId: conversation?.senderId ?? null,
+      senderName: conversation?.senderName ?? null,
+    }
+  }
+
+  /** 在 task_create 登记时跟任务一起落来源快照；旧任务由迁移从 messages 间接回填。 */
+  function recordTaskSource(taskId, rawText = '') {
+    const context = currentSourceContext()
+    let channel = context.channel
+    let sourceKind = context.sourceKind
+    if (!channel && typeof rawText === 'string') {
+      const match = /<dsh_im_source>\s*([\s\S]*?)<\/dsh_im_source>/i.exec(rawText)
+      if (match) {
+        try {
+          channel = normalizeChannelName(JSON.parse(match[1]).channel)
+          if (channel) sourceKind = 'raw-text'
+        } catch { /* ignore */ }
+      }
+    }
+    if (!channel) { channel = 'weixin'; sourceKind = sourceKind || 'default' }
+    const clip = (value, max) => (value === null || value === undefined || value === '' ? null : String(value).slice(0, max))
+    db.prepare(
+      `INSERT INTO assistant_task_sources
+        (task_id, channel, bot_id, conversation_key, chat_type, chat_id, thread_id, sender_id, sender_name,
+         source_session_id, reply_target_id, source_kind, captured_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET channel = excluded.channel, bot_id = excluded.bot_id,
+         conversation_key = excluded.conversation_key, chat_type = excluded.chat_type, chat_id = excluded.chat_id,
+         thread_id = excluded.thread_id, sender_id = excluded.sender_id, sender_name = excluded.sender_name,
+         source_session_id = excluded.source_session_id, source_kind = excluded.source_kind, captured_at = excluded.captured_at`,
+    ).run(
+      taskId, channel, clip(context.botId, 160), clip(context.conversationKey, 300), clip(context.chatType, 40),
+      clip(context.chatId, 300), clip(context.threadId, 300), clip(context.senderId, 200), clip(context.senderName, 200),
+      clip(context.sessionId, 200), sourceKind || 'captured', nowIso(),
+    )
+    return { channel, sessionId: context.sessionId, sourceKind: sourceKind || 'captured' }
   }
   const memoryReflectionEnabled = config.memoryReflection !== false
   const reflectionTimeMatch = typeof config.reflectionTime === 'string'
@@ -2875,7 +2973,7 @@ function captureFeedbackCandidate(session, event) {
     const at = nowIso()
     const source = typeof rawText === 'string' ? rawText.trim() : ''
     const originMessageId = source
-      ? Number(insertMessage.run(at, 'wechat', null, threadKey ?? null, null, source).lastInsertRowid)
+      ? Number(insertMessage.run(at, 'weixin', null, threadKey ?? null, null, source).lastInsertRowid)
       : null
     const info = insertTask.run(
       at,
@@ -2892,6 +2990,10 @@ function captureFeedbackCandidate(session, event) {
     )
     const id = Number(info.lastInsertRowid)
     recordEvent(id, null, status, parent === null ? '登记' : `追加到 ${codeOf(parent)}`)
+    const taskSource = recordTaskSource(id, source)
+    if (originMessageId && taskSource?.channel) {
+      db.prepare('UPDATE messages SET channel = ?, task_id = ? WHERE id = ?').run(taskSource.channel, id, originMessageId)
+    }
     const modelSelection = resolveTaskModelSelection(taskModelPolicy, { kind, priority })
     if (modelSelection) {
       db.prepare(
@@ -4556,6 +4658,7 @@ function captureFeedbackCandidate(session, event) {
           const modelByTask = new Map()
           const projectScopeByTask = new Map()
           const verificationByTask = new Map()
+          const sourceByTask = new Map()
           if (taskIdsForStats.length > 0) {
             const statPlaceholders = taskIdsForStats.map(() => '?').join(',')
             for (const usage of db.prepare(
@@ -4595,6 +4698,10 @@ function captureFeedbackCandidate(session, event) {
                  JOIN (SELECT task_id, MAX(id) AS id FROM assistant_task_verifications
                         WHERE task_id IN (${statPlaceholders}) GROUP BY task_id) latest ON latest.id = v.id`,
             ).all(...taskIdsForStats)) verificationByTask.set(verification.task_id, verification)
+            for (const source of db.prepare(
+              `SELECT task_id, channel, chat_type, thread_id, sender_id, source_session_id, reply_target_id, source_kind, captured_at
+                 FROM assistant_task_sources WHERE task_id IN (${statPlaceholders})`,
+            ).all(...taskIdsForStats)) sourceByTask.set(source.task_id, source)
           }
           const counts = Object.fromEntries(
             ['proposed', 'pending', 'running', 'done', 'failed', 'cancelled'].map((key) => [
@@ -4620,6 +4727,7 @@ function captureFeedbackCandidate(session, event) {
               const durationMs = completedAt ? Math.max(0, Date.parse(completedAt) - Date.parse(row.created_at)) : null
               const modelRow = modelByTask.get(row.id) ?? null
               const verificationRow = verificationByTask.get(row.id) ?? null
+              const sourceRow = sourceByTask.get(row.id) ?? null
               const parseJsonArray = (text) => { try { const value = JSON.parse(text ?? '[]'); return Array.isArray(value) ? value : [] } catch { return [] } }
               return {
                 id: codeOf(row.id),
@@ -4659,6 +4767,13 @@ function captureFeedbackCandidate(session, event) {
                   reasoningEffort: modelRow.reasoning_effort ?? null, source: modelRow.source,
                 } : null,
                 projectScope: projectScopeByTask.get(row.id) ?? null,
+                sourceChannel: sourceRow?.channel ?? null,
+                source: sourceRow ? {
+                  channel: sourceRow.channel, chatType: sourceRow.chat_type, threadId: sourceRow.thread_id,
+                  senderId: sourceRow.sender_id, sessionId: sourceRow.source_session_id,
+                  replyTargetId: sourceRow.reply_target_id, sourceKind: sourceRow.source_kind,
+                  capturedAt: sourceRow.captured_at,
+                } : null,
                 verification: verificationRow ? {
                   status: verificationRow.verification_status, summary: verificationRow.summary,
                   checks: parseJsonArray(verificationRow.checks_json),

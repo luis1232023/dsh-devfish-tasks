@@ -267,6 +267,12 @@ window.__ModuleLoader__.load({
       return `${Math.floor(ms / 3600_000)} 小时 ${Math.round((ms % 3600_000) / 60_000)} 分`
     }
 
+    function channelLabelOf(channel) {
+      if (channel === 'weixin') return '微信'
+      if (channel === 'feishu') return '飞书'
+      return channel || '未知来源'
+    }
+
     function useTasks() {
       const [state, setState] = React.useState({ tasks: [], counts: null, error: null, loading: true })
       const [tick, setTick] = React.useState(0)
@@ -468,6 +474,9 @@ window.__ModuleLoader__.load({
 
             h('span', { key: 'k2', style: s.k }, '创建'),
             h('span', { key: 'v2', style: s.v }, timeOf(task.createdAt)),
+
+            task.sourceChannel ? h('span', { key: 'ksrc', style: s.k }, '来源') : null,
+            task.sourceChannel ? h('span', { key: 'vsrc', style: s.v }, channelLabelOf(task.sourceChannel)) : null,
 
             h('span', { key: 'k3', style: s.k }, '更新'),
             h('span', { key: 'v3', style: s.v }, timeOf(task.updatedAt)),
