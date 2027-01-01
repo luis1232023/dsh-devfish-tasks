@@ -814,6 +814,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(null)
       const [notice, setNotice] = React.useState(null)
       const [data, setData] = React.useState({ memories: [], candidates: [], counts: null })
+      const [attention, setAttention] = React.useState({ active: [], stats: null })
 
       const loadMemory = React.useCallback(async (nextView) => {
         setLoading(true); setError(null)
@@ -822,6 +823,10 @@ window.__ModuleLoader__.load({
           const body = await response.json()
           if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`)
           setData({ memories: body.memories ?? [], candidates: body.candidates ?? [], counts: body.counts ?? null })
+          try {
+            const attentionResponse = await fetch('/api/wechat-tasks/attention', { cache: 'no-store' })
+            if (attentionResponse.ok) setAttention(await attentionResponse.json())
+          } catch { /* 专注模式读不到不阻止记忆页 */ }
         } catch (e) {
           setError(String((e && e.message) || e))
         } finally {
@@ -846,6 +851,21 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const changeFocus = async (payload, successText) => {
+        setNotice(null); setError(null)
+        try {
+          const response = await fetch('/api/wechat-tasks/attention', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok || body.ok !== true) throw new Error(body.error || `HTTP ${response.status}`)
+          setNotice(successText)
+          await loadMemory(view)
+        } catch (e) {
+          setError(String((e && e.message) || e))
+        }
+      }
+
       const counts = data.counts || {}
       return h('div', { style: s.page }, [
         h('div', { key: 'head', style: s.head }, [
@@ -857,6 +877,29 @@ window.__ModuleLoader__.load({
         ]),
         notice ? h('div', { key: 'notice', style: s.notice }, notice) : null,
         error ? h('div', { key: 'error', style: s.notice }, `操作失败：${error}`) : null,
+        h('div', {
+          key: 'focus', style: { margin: '0 16px 12px', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12))' },
+        }, [
+          h('div', { key: 'l', style: { fontWeight: 600, fontSize: '12px' } }, '临时专注模式'),
+          h('div', { key: 'h', style: { ...fieldHelpStyle, marginTop: '4px' } },
+            '专注期间，普通摘要只归档，不推送微信；紧急/需要你决定/你正在等待的结果仍会通知。结束后自动恢复。'),
+          h('div', { key: 'a', style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px', alignItems: 'center' } }, [
+            attention.active.length > 0
+              ? h('span', { key: 'on', style: { ...s.chip, background: 'var(--dsw-alias-state-warn-bg, #fff5df)' } },
+                `专注中：${attention.active.map((item) => item.scope).join('、')}`)
+              : h('span', { key: 'off', style: s.chip }, '当前未开启'),
+            h('button', {
+              key: 'focus60', type: 'button', style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },
+              onClick: () => { void changeFocus({ action: 'focus', minutes: 60, scope: 'global', reason: '任务台手动开启' }, '已开启 1 小时临时专注模式。') },
+            }, '专注 1 小时'),
+            ...attention.active.map((item) => h('button', {
+              key: `end-${item.id}`, type: 'button', style: { ...s.btn, padding: '4px 9px', fontSize: '12px' },
+              onClick: () => { void changeFocus({ action: 'clear', id: item.id }, '已结束专注模式。') },
+            }, `结束 ${item.scope}`)),
+            attention.stats ? h('span', { key: 'stats', style: { ...fieldHelpStyle, marginLeft: 'auto' } },
+              `最近决策 ${attention.stats.decisions} 条，已自动降档 ${attention.stats.downgraded} 条`) : null,
+          ]),
+        ]),
         h('div', { key: 'views', style: { display: 'flex', gap: '6px', flexWrap: 'wrap', padding: '0 16px 10px' } },
           views.map((item) => h('button', {
             key: item.key, type: 'button',

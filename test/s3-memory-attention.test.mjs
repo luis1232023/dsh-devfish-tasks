@@ -133,6 +133,46 @@ test('S3 一键「以后这个项目例行成功只归档」：从任务项目 s
   }
 })
 
+test('S3 临时专注模式：开启后普通摘要只归档，结束恢复；硬信号和用户等待仍正常通知', async () => {
+  const h = createPluginHarness({ ...baseConfig }, { webServer: true })
+  try {
+    let result = await callRoute(h, 'GET', '/api/wechat-tasks/attention')
+    assert.equal(result.status, 200)
+    assert.equal(result.body.active.length, 0)
+    result = await callRoute(h, 'POST', '/api/wechat-tasks/attention', {
+      action: 'focus', minutes: 60, scope: 'global', reason: 'S3 test',
+    })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    const focusId = result.body.id
+
+    const t1 = createClaim(h, '专注时调整按钮文案', '只改按钮文案')
+    await finishRoutine(h, t1)
+    let decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t1.numeric)[0]
+    assert.equal(decision.baseline_level, 'digest')
+    assert.equal(decision.level, 'silent')
+    assert.match(decision.reason, /临时专注模式/)
+    assert.match(decision.reason_codes, /focus_mode/)
+
+    const hard = createClaim(h, '专注时需要用户决定', '需要用户决定')
+    await finishRoutine(h, hard, { needsAction: true })
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', hard.numeric)[0]
+    assert.equal(decision.level, 'now', '专注模式不能压硬信号')
+
+    result = await callRoute(h, 'GET', '/api/wechat-tasks/attention')
+    assert.equal(result.body.active.length, 1)
+    assert.ok(result.body.stats.downgraded >= 1)
+    result = await callRoute(h, 'POST', '/api/wechat-tasks/attention', { action: 'clear', id: focusId })
+    assert.equal(result.status, 200)
+
+    const t2 = createClaim(h, '专注结束后调整按钮文案', '只改按钮文案')
+    await finishRoutine(h, t2)
+    decision = readRows(h.dbPath, 'SELECT * FROM notification_decisions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t2.numeric)[0]
+    assert.equal(decision.level, 'digest', '结束专注后恢复默认摘要')
+  } finally {
+    await h.close()
+  }
+})
+
 test('S3 记忆界面接口：四类视图可读、证据可展开、POST revoke 后进入已撤销', async () => {
   const h = createPluginHarness({ ...baseConfig }, { webServer: true })
   try {

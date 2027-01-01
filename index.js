@@ -808,6 +808,20 @@ export function apply(ctx, config = {}) {
     return memory.matchNotificationRule('notification.routine_success', taskMemoryScopes(row))
   }
 
+  /** 明示的临时专注模式：只压 digest 档；不碰 now / userWaiting soon / 执行者建议 soon。 */
+  function activeFocusForTask(row, now = nowIso()) {
+    const scopes = taskMemoryScopes(row)
+    for (const scope of scopes) {
+      const window = db.prepare(
+        `SELECT * FROM attention_focus_windows
+          WHERE owner_id = 'local' AND scope = ? AND revoked_at IS NULL AND starts_at <= ? AND ends_at > ?
+          ORDER BY id DESC LIMIT 1`,
+      ).get(scope, now, now)
+      if (window) return window
+    }
+    return null
+  }
+
   /** 给界面一键「以后这类结果只归档」用的主项目 scope（优先目录名，与用户口语的项目名一致）。 */
   function projectScopeForTask(row) {
     const ctrl = db.prepare('SELECT repo_id, repo_path FROM assistant_task_control WHERE task_id = ?').get(row.id)
@@ -3852,6 +3866,15 @@ function captureFeedbackCandidate(session, event) {
           reasonCodes: [...(decision.reasonCodes ?? []), routineRule.key, `scope:${routineRule.scope}`],
         }
       }
+      const focusWindow = decision.level !== 'now' && decision.factors.userWaiting !== true
+        && decision.factors.suggestedLevel !== 'soon' ? activeFocusForTask(row) : null
+      if (focusWindow && decision.level === 'digest') {
+        decision = {
+          ...decision, level: 'silent',
+          reason: `${decision.reason}；处于临时专注模式 #${focusWindow.id}（${focusWindow.scope}）：非紧急摘要只归档`,
+          reasonCodes: [...(decision.reasonCodes ?? []), 'focus_mode', `focus:${focusWindow.id}`],
+        }
+      }
       // digestNotifications=false 是旧版兼容开关：所有摘要档降级为即时推送（除非明确 silent）。
       let legacyImmediate = false
       if (!digestEnabled && decision.level === 'digest') {
@@ -4542,6 +4565,74 @@ function captureFeedbackCandidate(session, event) {
         }
       },
     }), 'dsh-devfish-tasks: route memory')
+
+    scoped.effect(() => scoped.webServer.register({
+      kind: 'exact',
+      path: '/api/wechat-tasks/attention',
+      handler(req, res) {
+        if (req.method === 'GET') {
+          try {
+            const now = nowIso()
+            const windows = db.prepare(
+              `SELECT id, scope, starts_at, ends_at, reason, created_at, revoked_at
+                 FROM attention_focus_windows WHERE owner_id = 'local' ORDER BY id DESC LIMIT 30`,
+            ).all().map((row) => ({
+              id: row.id, scope: row.scope, startsAt: row.starts_at, endsAt: row.ends_at,
+              reason: row.reason, createdAt: row.created_at, revokedAt: row.revoked_at,
+              active: !row.revoked_at && row.starts_at <= now && row.ends_at > now,
+            }))
+            reply(res, 200, {
+              now,
+              active: windows.filter((row) => row.active),
+              windows,
+              stats: {
+                decisions: db.prepare('SELECT COUNT(*) c FROM notification_decisions WHERE baseline_level IS NOT NULL').get().c,
+                downgraded: db.prepare("SELECT COUNT(*) c FROM notification_decisions WHERE baseline_level IS NOT NULL AND baseline_level <> level").get().c,
+              },
+            })
+          } catch (error) {
+            reply(res, 500, { error: String(error?.message ?? error) })
+          }
+          return
+        }
+        if (req.method !== 'POST') return reply(res, 405, { ok: false, error: 'method-not-allowed' })
+        let raw = ''
+        req.on('data', (chunk) => {
+          raw += chunk
+          if (raw.length > 16384) req.destroy()
+        })
+        req.on('end', () => {
+          try {
+            const payload = JSON.parse(raw || '{}')
+            const now = nowIso()
+            if (payload.action === 'clear') {
+              if (payload.id !== undefined) {
+                db.prepare("UPDATE attention_focus_windows SET revoked_at = ? WHERE id = ? AND owner_id = 'local' AND revoked_at IS NULL")
+                  .run(now, Number(payload.id))
+              } else {
+                db.prepare("UPDATE attention_focus_windows SET revoked_at = ? WHERE owner_id = 'local' AND revoked_at IS NULL").run(now)
+              }
+              return reply(res, 200, { ok: true })
+            }
+            if (payload.action !== 'focus') throw new Error('不支持的专注模式操作')
+            const minutes = Number(payload.minutes)
+            if (!Number.isFinite(minutes) || minutes < 1 || minutes > 24 * 60) throw new Error('minutes 需为 1–1440')
+            const scope = typeof payload.scope === 'string' && payload.scope.trim() ? payload.scope.trim().slice(0, 100) : 'global'
+            if (!/^(global|project:[A-Za-z0-9._-]+|channel:[A-Za-z0-9._-]+)$/.test(scope)) throw new Error('scope 只支持 global / project:xxx / channel:weixin')
+            const startsAt = now
+            const endsAt = new Date(Date.parse(now) + Math.round(minutes * 60_000)).toISOString()
+            const reason = typeof payload.reason === 'string' ? payload.reason.trim().slice(0, 300) : null
+            const info = db.prepare(
+              `INSERT INTO attention_focus_windows (owner_id, scope, starts_at, ends_at, reason, created_at)
+               VALUES ('local', ?, ?, ?, ?, ?)`,
+            ).run(scope, startsAt, endsAt, reason, now)
+            reply(res, 200, { ok: true, id: Number(info.lastInsertRowid), scope, startsAt, endsAt })
+          } catch (error) {
+            reply(res, 400, { ok: false, error: String(error?.message ?? error) })
+          }
+        })
+      },
+    }), 'dsh-devfish-tasks: route attention')
 
     scoped.effect(() => scoped.webServer.register({
       kind: 'exact',
