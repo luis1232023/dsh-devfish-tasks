@@ -4124,10 +4124,12 @@ function captureFeedbackCandidate(session, event) {
       }
       // 初始化默认：调研/确认/命令等完成后直接即时汇报；硬信号、用户等待、明确要求静默、项目级记忆/专注除外。
       if (DEFAULT_IMMEDIATE_TASK_KINDS.has(taskKind) && !hasHardSignals && decision.factors.userWaiting !== true
-        && !explicitQuietRequest && !routineRule && !focusWindow && decision.level !== 'now') {
+        && !explicitQuietRequest && !focusWindow && decision.level !== 'now'
+        && (!routineRule || routineRule.level === 'digest')) {
+        const immediateLevel = routineRule?.level === 'digest' ? 'digest' : 'now'
         decision = {
-          ...decision, level: 'now',
-          reason: `${decision.reason}；任务分类 ${taskKind}（调研/确认/命令等）完成后默认即时汇报`,
+          ...decision, level: immediateLevel,
+          reason: `${decision.reason}；任务分类 ${taskKind}（调研/确认/命令等）完成后默认即时汇报${routineRule ? '（按项目记忆改为摘要）' : ''}`,
           reasonCodes: [...(decision.reasonCodes ?? []), 'kind-default:immediate'],
         }
       }
